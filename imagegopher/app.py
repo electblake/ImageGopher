@@ -1,23 +1,32 @@
 import codecs
 import json
+import logging
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from platformdirs import user_config_path
-from PySide6.QtCore import QProcess, QSettings, QSignalBlocker, QSize, Qt, QUrl
-from PySide6.QtGui import QColor, QPainter, QPen, QActionGroup, QDesktopServices, QIcon, QPixmap, QTextCursor
+from PySide6.QtCore import QProcess, QSettings, QSignalBlocker, QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QPainter, QPen, QAction, QActionGroup, QDesktopServices, QIcon, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
     QStyle, QStyledItemDelegate,
     QMainWindow, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QInputDialog, QGroupBox,
-    QApplication, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QSpinBox, QSplitter,
-    QCheckBox, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QDockWidget, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+    QListWidget, QListWidgetItem, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox,
+    QCheckBox, QFormLayout, QMenu, QTabBar, QToolButton, QVBoxLayout, QWidget,
 )
 
 import qt_themes
+from superqt import QRangeSlider
+from tqdm import tqdm
 
 from .library import AUTOMATIC, ENABLED, ROOT, SITES, WEB, library, session
+
+PROVIDER_FIELDS = {
+    "timeout": ("Timeout", 1, 120000),
+    "index_interval": ("Minimum time between previews", 0, 0),
+    "download_interval": ("Minimum time between downloads", 0, 0),
+}
 
 
 def row(*widgets):
@@ -31,6 +40,74 @@ def button(text, slot):
     widget = QPushButton(text)
     widget.clicked.connect(slot)
     return widget
+
+
+class DimensionFilter(QWidget):
+    changed = Signal()
+
+    def __init__(self, name):
+        super().__init__()
+        self.minimum = QCheckBox("Min")
+        self.maximum = QCheckBox("Max")
+        self.low = QSpinBox()
+        self.high = QSpinBox()
+        self.slider = QRangeSlider(Qt.Horizontal)
+        self.slider.setRange(0, 10000)
+        self.slider.setValue((330, 3000))
+        self.slider.setAccessibleName(name + " range")
+        for toggle, field, value in zip((self.minimum, self.maximum), (self.low, self.high),
+                                        self.slider.value()):
+            label = f"{name} {toggle.text().lower()}"
+            toggle.setAccessibleName("Enable " + label)
+            field.setAccessibleName(label)
+            field.setRange(0, self.slider.maximum())
+            field.setSuffix(" px")
+            field.setValue(value)
+            field.setKeyboardTracking(False)
+            toggle.toggled.connect(lambda: self.changed.emit())
+        self.low.valueChanged.connect(lambda v: self.slider.setValue((v, max(v, self.high.value()))))
+        self.high.valueChanged.connect(lambda v: self.slider.setValue((min(v, self.low.value()), v)))
+        self.slider.valueChanged.connect(self.sync_bounds)
+        layout = row(QLabel(name), self.minimum, self.low, self.slider, self.maximum, self.high)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setStretch(3, 1)
+        self.setLayout(layout)
+
+    def sync_bounds(self, values):
+        with QSignalBlocker(self.low), QSignalBlocker(self.high):
+            self.low.setValue(values[0])
+            self.high.setValue(values[1])
+        self.changed.emit()
+
+    def matches(self, pixels):
+        return ((not self.minimum.isChecked() or pixels >= self.low.value())
+                and (not self.maximum.isChecked() or pixels <= self.high.value()))
+
+
+logger = logging.getLogger("imagegopher")
+logger.setLevel(logging.INFO)
+
+
+class ActivityHandler(logging.Handler):
+    def __init__(self, message):
+        super().__init__()
+        self.message = message
+        self.setFormatter(logging.Formatter("%(asctime)s  %(levelname)s  %(message)s", "%H:%M:%S"))
+
+    def emit(self, record):
+        self.message.emit(self.format(record))
+
+
+class ActivityMeter(tqdm):
+    def __init__(self, label, total):
+        self.label = label
+        counts = "{n_fmt}/{total_fmt}  ·  {remaining} left" if total is not None else "Indexed {n_fmt}"
+        super().__init__(total=total, gui=True, unit="img", miniters=1, mininterval=0,
+                         bar_format=counts + "  ·  {elapsed} elapsed  ·  {rate_fmt}")
+        self.refresh()
+
+    def display(self, msg=None, pos=None):
+        self.label.setText(str(self))
 
 
 class ThumbnailDelegate(QStyledItemDelegate):
@@ -58,23 +135,27 @@ class ThumbnailDelegate(QStyledItemDelegate):
 
 
 class Window(QMainWindow):
+    activity_message = Signal(str)
+    ALL_PROVIDERS = "All"
+
     def __init__(self):
         super().__init__()
         self.db = library(ROOT)
         config = user_config_path("ImageGopher", appauthor=False, ensure_exists=True)
         self.settings = QSettings(str(config / "settings.ini"), QSettings.IniFormat)
         self.setWindowTitle("ImageGopher")
-        self.resize(960, 640)
+        self.resize(1500, 640)
+        self.view_menu = self.menuBar().addMenu("&View")
         self.themes()
         self.tabs = QTabWidget()
         search = QWidget()
         self.tabs.addTab(search, "Search")
         body = QVBoxLayout(search)
         self.provider = QComboBox()
-        self.provider.addItem(ENABLED, "")
+        self.provider.addItem(self.ALL_PROVIDERS, "")
         self.enabled = {}
         self.web_mode = False
-        self.query = QLineEdit()
+        self.query = QLineEdit("Torri Higginson")
         self.query.setClearButtonEnabled(True)
         self.limit = QSpinBox()
         self.limit.setRange(1, 10000)
@@ -82,11 +163,12 @@ class Window(QMainWindow):
         self.visit = button("Search", self.start_visit)
         self.stop = button("Stop", self.stop_job)
         self.stop.setEnabled(False)
+        self.clear = button("Clear", self.clear_search)
         self.query.returnPressed.connect(self.visit.click)
         self.index = button("Index", lambda: self.proceed("index"))
         self.index.hide()
         body.addLayout(row(self.provider, self.query, QLabel("Limit per site"), self.limit,
-                           self.visit, self.stop, self.index))
+                           self.visit, self.stop, self.clear, self.index))
         self.history = QComboBox()
         self.history.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.history.currentIndexChanged.connect(self.load_search)
@@ -100,6 +182,11 @@ class Window(QMainWindow):
         history.insertWidget(3, self.only_links)
         history.setStretch(1, 1)
         body.addLayout(history)
+        self.width_filter = DimensionFilter("Width")
+        self.height_filter = DimensionFilter("Height")
+        for dimension in (self.width_filter, self.height_filter):
+            body.addWidget(dimension)
+            dimension.changed.connect(self.filter_images)
         self.grid = QListWidget()
         self.grid.setItemDelegate(ThumbnailDelegate(self.grid))
         self.grid.setViewMode(QListWidget.IconMode)
@@ -112,37 +199,24 @@ class Window(QMainWindow):
         self.grid.itemSelectionChanged.connect(self.update_actions)
         self.grid.itemDoubleClicked.connect(self.open_source)
         body.addWidget(self.grid, 1)
-        self.log_panel = QWidget()
-        log_layout = QVBoxLayout(self.log_panel)
-        log_layout.setContentsMargins(0, 0, 0, 0)
-        self.output = QPlainTextEdit(readOnly=True)
-        copy_all = button("Copy output", lambda: QApplication.clipboard().setText(self.output.toPlainText()))
-        copy_selection = button("Copy selection", self.output.copy)
-        copy_selection.setEnabled(False)
-        self.output.copyAvailable.connect(copy_selection.setEnabled)
-        toolbar = row(QLabel("Log"), copy_all, copy_selection, button("Clear", self.output.clear))
-        toolbar.setStretch(0, 1)
-        log_layout.addLayout(toolbar)
-        log_layout.addWidget(self.output, 1)
-        self.splitter = QSplitter(Qt.Vertical)
-        self.splitter.addWidget(self.tabs)
-        self.splitter.addWidget(self.log_panel)
-        self.splitter.setChildrenCollapsible(False)
-        self.splitter.setHandleWidth(8)
-        self.splitter.setStretchFactor(0, 1)
-        self.splitter.setStretchFactor(1, 0)
-        self.splitter.setSizes([self.height() - 140, 140])
-        self.log_panel.hide()
-        container = QWidget()
-        layout = QVBoxLayout(container)
-        layout.addWidget(self.splitter)
-        self.setCentralWidget(container)
+        self.setCentralWidget(self.tabs)
         self.status = QLabel()
         self.statusBar().addWidget(self.status, 1)
         self.cancel = button("Cancel", lambda: self.proceed("cancel"))
         self.statusBar().addPermanentWidget(self.cancel)
-        self.providers_page()
+        self.image_providers()
+        self.output_settings()
+        self.activity_panel()
+        self.resizeDocks([self.providers_dock, self.output_dock], [260, 280], Qt.Horizontal)
+        self.resizeDocks([self.activity_dock], [180], Qt.Vertical)
         self.settings_page()
+        self.provider_tabs = {}
+        self.tabs.setTabsClosable(True)
+        bar = self.tabs.tabBar()
+        for index in range(self.tabs.count()):
+            for side in QTabBar.ButtonPosition:
+                bar.setTabButton(index, side, None)
+        self.tabs.tabCloseRequested.connect(self.close_provider)
         self.tabs.setCurrentIndex(0)
         self.tabs.currentChanged.connect(self.refresh_session)
 
@@ -154,19 +228,18 @@ class Window(QMainWindow):
         self.provider.currentIndexChanged.connect(self.switch)
         self.query.textChanged.connect(self.refresh_session)
         self.busy = False
+        self.trim_history(self.history_limit.value())
         self.refresh_providers()
         self.controls(False)
         if self.settings.contains("geometry"):
             self.restoreGeometry(self.settings.value("geometry"))
-        if self.settings.contains("splitter"):
-            self.splitter.restoreState(self.settings.value("splitter"))
 
     def themes(self):
         app = QApplication.instance()
         if app.property("systemStyle") is None:
             app.setProperty("systemStyle", app.style().objectName())
             app.setProperty("systemPalette", app.palette())
-        menu = self.menuBar().addMenu("&View").addMenu("&Theme")
+        menu = self.view_menu.addMenu("&Theme")
         self.theme_group = QActionGroup(self)
         current = self.settings.value("theme", "system")
         for name in ["system", *sorted(qt_themes.get_themes())]:
@@ -190,41 +263,129 @@ class Window(QMainWindow):
             qt_themes.set_theme(name)
         self.settings.setValue("theme", name)
 
-    def settings_page(self):
-        page = QWidget()
-        self.tabs.addTab(page, "Settings")
-        layout = QVBoxLayout(page)
-        downloads = QGroupBox("Downloads")
-        form = QFormLayout(downloads)
+    def activity_panel(self):
+        self.activity_dock = QDockWidget("Activity", self)
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        self.meter = None
+        self.progress = QProgressBar()
+        self.progress.hide()
+        self.progress_text = QLabel()
+        self.progress_text.hide()
+        layout.addLayout(row(self.progress, self.progress_text))
+        self.output = QPlainTextEdit(readOnly=True)
+        self.activity_message.connect(self.output.appendPlainText)
+        self.activity_handler = ActivityHandler(self.activity_message)
+        logger.addHandler(self.activity_handler)
+        copy_all = button("Copy output", lambda: QApplication.clipboard().setText(self.output.toPlainText()))
+        copy_selection = button("Copy selection", self.output.copy)
+        copy_selection.setEnabled(False)
+        self.output.copyAvailable.connect(copy_selection.setEnabled)
+        toolbar = row(copy_all, copy_selection, button("Clear", self.output.clear))
+        toolbar.insertStretch(0)
+        layout.addLayout(toolbar)
+        layout.addWidget(self.output, 1)
+        self.activity_dock.setWidget(panel)
+        self.addDockWidget(Qt.BottomDockWidgetArea, self.activity_dock)
+        self.view_menu.addAction(self.activity_dock.toggleViewAction())
+
+    def output_settings(self):
+        self.output_dock = QDockWidget("Output Settings", self)
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.addWidget(QLabel("Download folder"))
         self.path = QLineEdit(self.settings.value("folder", str(Path.home() / "Downloads" / "ImageGopher")))
         self.path.textChanged.connect(self.set_folder)
         self.choose = button("Browse…", self.choose_folder)
         self.folder = button("Open folder", self.open_folder)
-        form.addRow("Download folder", row(self.path, self.choose, self.folder))
+        layout.addWidget(self.path)
+        layout.addLayout(row(self.choose, self.folder))
+        layout.addSpacing(8)
+        layout.addWidget(QLabel("Folder name format"))
         self.folder_format = QLineEdit(self.settings.value("folder_format", "{query}"))
         self.folder_format.textChanged.connect(lambda value: self.settings.setValue("folder_format", value))
-        form.addRow("Folder name format", self.folder_format)
-        form.addRow("", QLabel("{query} search query  ·  {date} download date (YYYY-MM-DD)  ·  {site} source hostname\n"
-                               "Use / for subfolders, for example {site}/{query}."))
-        layout.addWidget(downloads)
+        layout.addWidget(self.folder_format)
+        help_text = QLabel("{query} search query\n{date} download date (YYYY-MM-DD)\n{site} source hostname\n\n"
+                           "Use / for subfolders, for example {site}/{query}.")
+        help_text.setWordWrap(True)
+        layout.addWidget(help_text)
+        layout.addStretch()
+        self.output_dock.setWidget(panel)
+        self.addDockWidget(Qt.RightDockWidgetArea, self.output_dock)
+        self.view_menu.addAction(self.output_dock.toggleViewAction())
+
+    def settings_page(self):
+        page = QWidget()
+        self.tabs.addTab(page, "Settings")
+        layout = QVBoxLayout(page)
         group = QGroupBox("Browser Profile")
         profile = QVBoxLayout(group)
         self.profile_path = QLineEdit(str(session(ROOT).parent))
         self.profile_path.setReadOnly(True)
         profile.addLayout(row(QLabel("Folder"), self.profile_path))
-        self.open_profile = button("Open Chrome", self.open_browser)
+        self.open_profile = button("Open Chrome", lambda: self.open_browser("about:blank"))
         self.profile_folder = button("Open folder", lambda: QDesktopServices.openUrl(
             QUrl.fromLocalFile(self.profile_path.text())))
         buttons = row(self.open_profile, self.profile_folder)
         buttons.addStretch()
         profile.addLayout(buttons)
         layout.addWidget(group)
+
+        history = QGroupBox("History")
+        self.history_limit = QSpinBox()
+        self.history_limit.setRange(1, 10000)
+        self.history_limit.setKeyboardTracking(False)
+        self.history_limit.setValue(self.settings.value("history_limit", 20, type=int))
+        self.history_limit.valueChanged.connect(self.set_history_limit)
+        self.clear_history = button("Clear history", lambda: self.trim_history(0))
+        actions = row(QLabel("History limit"), self.history_limit, self.clear_history)
+        actions.addStretch()
+        history.setLayout(actions)
+        layout.addWidget(history)
+
+        downloads = QGroupBox("Downloads")
+        form = QFormLayout(downloads)
+        self.download_threads = QSpinBox()
+        self.threads_per_host = QSpinBox()
+        for field, label, key, initial in (
+            (self.download_threads, "Download threads", "downloads/threads", 3),
+            (self.threads_per_host, "Threads per host", "downloads/threads_per_host", 1),
+        ):
+            field.setRange(1, 64)
+            field.setValue(self.settings.value(key, initial, type=int))
+            field.valueChanged.connect(lambda value, path=key: self.settings.setValue(path, value))
+            form.addRow(label, field)
+        layout.addWidget(downloads)
         layout.addStretch()
 
-    def providers_page(self):
-        page = QWidget()
-        self.tabs.addTab(page, "Providers")
-        layout = QVBoxLayout(page)
+    def set_history_limit(self, limit):
+        self.settings.setValue("history_limit", limit)
+        self.trim_history(limit)
+
+    def trim_history(self, limit):
+        cutoff = self.db.execute(
+            "SELECT id FROM searches ORDER BY id DESC LIMIT 1 OFFSET ?", (limit,)
+        ).fetchone()
+        if cutoff is None:
+            return
+        self.db.execute("""
+            DELETE FROM image_origins WHERE image_id IN
+            (SELECT id FROM images WHERE search_id <= ?)""", cutoff)
+        self.db.execute("DELETE FROM images WHERE search_id <= ?", cutoff)
+        self.db.execute("DELETE FROM searches WHERE id <= ?", cutoff)
+        self.db.commit()
+
+        while self.history.count() and self.history.itemData(self.history.count() - 1) <= cutoff["id"]:
+            self.history.removeItem(self.history.count() - 1)
+        if self.history.currentIndex() == -1:
+            self.grid.clear()
+            self.update_actions()
+
+    def image_providers(self):
+        self.chrome_actions = {}
+        self.providers_dock = QDockWidget("Image Providers", self)
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
         self.sites = QTableWidget(0, 1)
         self.sites.setHorizontalHeaderLabels(["Site"])
         self.sites.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
@@ -232,12 +393,14 @@ class Window(QMainWindow):
         self.sites.setSelectionBehavior(QTableWidget.SelectRows)
         self.sites.setSelectionMode(QTableWidget.SingleSelection)
         self.sites.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.sites.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.sites.customContextMenuRequested.connect(self.provider_menu)
         layout.addWidget(self.sites)
         self.add_web = button("Add site…", self.new_site)
-        self.use = button("Use in search", self.use_provider)
-        actions = row(self.add_web, self.use)
-        actions.addStretch()
-        layout.addLayout(actions)
+        layout.addWidget(self.add_web)
+        self.providers_dock.setWidget(panel)
+        self.addDockWidget(Qt.LeftDockWidgetArea, self.providers_dock)
+        self.view_menu.addAction(self.providers_dock.toggleViewAction())
         for name, url in SITES.items():
             self.add_site(name, url)
         for record in self.db.execute("SELECT url FROM sites ORDER BY host"):
@@ -246,7 +409,51 @@ class Window(QMainWindow):
             self.add_site(WEB, record["query"])
         self.sites.setCurrentCell(0, 0)
         self.sites.itemChanged.connect(self.toggle_site)
-        self.sites.currentItemChanged.connect(self.update_use)
+
+    def provider_menu(self, point):
+        item = self.sites.itemAt(point)
+        if item is not None:
+            menu = QMenu()
+            edit = menu.addAction("Edit provider")
+            menu.addAction(self.chrome_actions[item.text()])
+            if menu.exec(self.sites.viewport().mapToGlobal(point)) == edit:
+                self.edit_provider(item.text())
+
+    def provider_settings(self, site):
+        return {key: self.settings.value(f"providers/{site}/{key}", initial, type=int)
+                for key, (_, _, initial) in PROVIDER_FIELDS.items()}
+
+    def edit_provider(self, site):
+        if site not in self.provider_tabs:
+            page = QWidget()
+            layout = QVBoxLayout(page)
+            group = QGroupBox(site)
+            form = QFormLayout(group)
+            chrome = QToolButton()
+            chrome.setDefaultAction(self.chrome_actions[site])
+            form.addRow("Session", chrome)
+            for key, value in self.provider_settings(site).items():
+                label, minimum, _ = PROVIDER_FIELDS[key]
+                field = QSpinBox()
+                field.setRange(minimum, 3600000)
+                field.setSuffix(" ms")
+                if minimum == 0:
+                    field.setSpecialValueText("No limit")
+                field.setValue(value)
+                field.valueChanged.connect(
+                    lambda number, path=f"providers/{site}/{key}": self.settings.setValue(path, number))
+                form.addRow(label, field)
+            layout.addWidget(group)
+            layout.addWidget(QLabel("Changes are saved automatically and apply to the next search or download."))
+            layout.addStretch()
+            self.provider_tabs[site] = page
+            self.tabs.addTab(page, site)
+        self.tabs.setCurrentWidget(self.provider_tabs[site])
+
+    def close_provider(self, index):
+        page = self.provider_tabs.pop(self.tabs.tabText(index))
+        self.tabs.removeTab(index)
+        page.deleteLater()
 
     def new_site(self):
         url, accepted = QInputDialog.getText(self, "Add site", "URL")
@@ -267,6 +474,9 @@ class Window(QMainWindow):
         host = QTableWidgetItem(site)
         host.setData(Qt.UserRole, url)
         host.setData(Qt.UserRole + 1, name)
+        action = QAction("Open in Chrome", self)
+        action.triggered.connect(lambda: self.open_browser(url))
+        self.chrome_actions[site] = action
         checked = self.settings.value("enabled/" + site, False, type=bool)
         host.setCheckState(Qt.Checked if checked else Qt.Unchecked)
         self.sites.setItem(i, 0, host)
@@ -276,14 +486,11 @@ class Window(QMainWindow):
         self.settings.setValue("enabled/" + item.text(), item.checkState() == Qt.Checked)
         self.refresh_providers()
 
-    def update_use(self):
-        self.use.setEnabled(not self.busy and self.sites.currentItem().text() in self.enabled)
-
     def refresh_providers(self):
         previous = self.provider.currentData()
         self.provider.blockSignals(True)
         self.provider.clear()
-        self.provider.addItem(ENABLED, "")
+        self.provider.addItem(self.ALL_PROVIDERS, "")
         self.enabled.clear()
         for i in range(self.sites.rowCount()):
             item = self.sites.item(i, 0)
@@ -295,22 +502,16 @@ class Window(QMainWindow):
         if previous in self.enabled:
             self.provider.setCurrentIndex(self.provider.findData(previous))
         self.provider.blockSignals(False)
-        self.update_use()
         self.switch()
 
     def selected_hosts(self):
         host = self.provider.currentData()
         return [host] if host else list(self.enabled)
 
-    def open_browser(self):
+    def open_browser(self, url):
         self.done = ""
         self.status.setText("Chrome open")
-        self.start(action="browser")
-
-    def use_provider(self):
-        self.provider.setCurrentIndex(self.provider.findData(self.sites.currentItem().text()))
-        self.tabs.setCurrentIndex(0)
-        self.query.setFocus()
+        self.start(action="browser", url=url)
 
     def switch(self):
         hosts = self.selected_hosts()
@@ -343,18 +544,28 @@ class Window(QMainWindow):
 
     def controls(self, busy):
         self.busy = busy
+        for action in self.chrome_actions.values():
+            action.setEnabled(not busy)
         for widget in (self.provider, self.query, self.limit, self.history, self.choose, self.path, self.folder_format,
-                       self.sites, self.add_web, self.open_profile):
+                       self.sites, self.add_web, self.open_profile, self.clear,
+                       self.history_limit, self.clear_history):
             widget.setEnabled(not busy)
         self.profile_folder.setEnabled(session(ROOT).parent.is_dir())
         self.cancel.hide()
         self.index.setEnabled(False)
-        self.update_use()
         self.refresh_session()
         self.update_actions()
 
+    def clear_search(self):
+        self.query.clear()
+        self.history.setCurrentIndex(-1)
+        self.grid.clear()
+        self.update_actions()
+        self.query.setFocus()
+
     def add_search(self, search, position=0):
-        text = f"{search['query']} — {search['provider']} — {search['created']}"
+        provider = self.ALL_PROVIDERS if search["provider"] == ENABLED else search["provider"]
+        text = f"{search['query']} — {provider} — {search['created']}"
         self.history.insertItem(position, text, search["id"])
         self.history.setItemData(position, search["query"], Qt.UserRole + 1)
 
@@ -379,6 +590,7 @@ class Window(QMainWindow):
         item = QListWidgetItem(QIcon(pixmap), f"{domain}\n{image['width']} × {image['height']}")
         item.setData(Qt.UserRole, image["id"])
         item.setData(Qt.UserRole + 1, image["source"])
+        item.setData(Qt.UserRole + 2, (image["width"], image["height"]))
         item.setToolTip(f"{image['title']}\n{image['url']}")
         item.setData(Qt.UserRole + 3, self.web_mode and image["linked"])
         self.grid.addItem(item)
@@ -387,7 +599,10 @@ class Window(QMainWindow):
             self.mark_saved(item, image["saved"])
 
     def filter_image(self, item):
-        visible = not (self.web_mode and self.only_links.isChecked()) or bool(item.data(Qt.UserRole + 3))
+        width, height = item.data(Qt.UserRole + 2)
+        visible = self.width_filter.matches(width) and self.height_filter.matches(height)
+        if self.web_mode and self.only_links.isChecked():
+            visible = visible and bool(item.data(Qt.UserRole + 3))
         if not visible:
             item.setSelected(False)
         item.setHidden(not visible)
@@ -442,8 +657,19 @@ class Window(QMainWindow):
         self.action = job["action"]
         self.stopping = False
         self.controls(True)
-        self.output.clear()
-        self.log_panel.show()
+        self.activity_dock.show()
+        self.progress.setRange(0, 0)
+        self.progress.show()
+        if self.action == "download":
+            job["threads"] = self.download_threads.value()
+            job["threads_per_host"] = self.threads_per_host.value()
+            self.progress.setRange(0, self.total)
+            self.progress.setValue(0)
+        if self.action in ("visit", "download"):
+            sites = (self.sites.item(i, 0).text() for i in range(self.sites.rowCount()))
+            job["providers"] = {site: self.provider_settings(site) for site in sites}
+            self.meter = ActivityMeter(self.progress_text, self.total if self.action == "download" else None)
+            self.progress_text.show()
         self.decoder = codecs.getincrementaldecoder("utf-8")()
         self.log(self.status.text())
         if hasattr(sys, "frozen"):
@@ -474,6 +700,8 @@ class Window(QMainWindow):
         self.log(self.status.text())
         if action == "cancel":
             self.done = ""
+        else:
+            self.meter.reset()
         self.process.write((action + "\n").encode())
 
     def start_download(self):
@@ -513,6 +741,7 @@ class Window(QMainWindow):
                 self.grid.clear()
                 self.update_actions()
             elif kind == "image":
+                self.meter.update()
                 image = self.db.execute("SELECT * FROM images WHERE id=?", data).fetchone()
                 self.add_image(image)
                 self.log(f"Indexed {self.grid.count()}  {image['url']}")
@@ -526,13 +755,15 @@ class Window(QMainWindow):
                 self.done = f"Indexed {data[0]} images"
             elif kind in ("saved", "skipped"):
                 item = self.pending.pop(data[0])
+                self.meter.update()
+                self.progress.setValue(self.meter.n)
                 if kind == "saved":
                     self.mark_saved(item, data[1])
                     self.log(f"Saved {data[1]}")
                     self.update_actions()
                 else:
                     self.skipped += 1
-                    self.log(f"Skipped (HTTP {data[1]})  {data[2]}")
+                    self.log(f"Skipped ({data[1]})  {data[2]}")
                 self.status.setText(f"Downloading {self.total - len(self.pending)} / {self.total}")
             elif kind == "downloaded":
                 self.done = f"Saved {self.total - self.skipped} to {data[0]}"
@@ -540,7 +771,7 @@ class Window(QMainWindow):
                     self.done += f" · Skipped {self.skipped}"
 
     def log(self, text):
-        self.output.appendPlainText(text)
+        logger.info(text)
 
     def stderr(self):
         self.output.moveCursor(QTextCursor.End)
@@ -548,7 +779,15 @@ class Window(QMainWindow):
         self.output.ensureCursorVisible()
 
     def finished(self, code):
+        if self.meter is not None:
+            self.log(str(self.meter))
+            self.meter.close()
+            self.meter = None
+        self.progress.hide()
+        self.progress_text.hide()
         self.stop.setEnabled(False)
+        if self.action == "visit":
+            self.trim_history(self.history_limit.value())
         self.controls(False)
         if self.stopping:
             self.status.setText("Stopped")
@@ -558,10 +797,9 @@ class Window(QMainWindow):
 
     def closeEvent(self, event):
         self.settings.setValue("geometry", self.saveGeometry())
-        if self.log_panel.isVisible():
-            self.settings.setValue("splitter", self.splitter.saveState())
         self.settings.sync()
         self.process.close()
+        logger.removeHandler(self.activity_handler)
         self.db.close()
         event.accept()
 

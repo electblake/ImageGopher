@@ -1,0 +1,23 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Added Bing Images and Yandex Images as search providers.
+- Added automatic indexing for Flickr and DuckDuckGo Images.
+- Added width and height filters for new and saved search results.
+- Added a search history limit and a control to clear results.
+- Added live activity logs and download progress counts.
+- Added concurrent downloads with overall and per-host thread limits.
+- Added a helper to check whether `gallery-dl` supports a URL without fetching it.
+
+### Changed
+
+- Wrapped search queries in double quotes unless they already contained double quotes.
+- Applied each provider's timeout and request spacing to downloads from mixed results.

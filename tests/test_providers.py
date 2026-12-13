@@ -1,0 +1,186 @@
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QApplication, QSpinBox, QTabBar, QToolButton
+
+from imagegopher.app import Window
+from imagegopher.library import BING, ENABLED, GOOGLE, KAGI, SITES, YANDEX, library, session
+from imagegopher.worker import PROVIDERS, download, google_results, open_browser, paced_results, visit
+
+
+class ProviderTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+
+    def test_provider_menu_and_tab_open_profile_at_provider_homepage(self):
+        self.enterContext(patch("imagegopher.app.ROOT", self.root))
+        self.enterContext(patch("imagegopher.app.user_config_path", return_value=self.root))
+        window = Window()
+        self.addCleanup(window.close)
+
+        def choose_chrome():
+            menu = QApplication.activePopupWidget()
+            menu.close()
+            action, = [a for a in menu.actions() if a.text() == "Open in Chrome"]
+            action.trigger()
+
+        with patch.object(window, "start") as start:
+            item, = window.sites.findItems("www.google.com", Qt.MatchExactly)
+            QTimer.singleShot(0, choose_chrome)
+            window.provider_menu(window.sites.visualItemRect(item).center())
+            start.assert_called_once_with(action="browser", url=SITES[GOOGLE])
+            window.edit_provider("kagi.com")
+            chrome = window.tabs.currentWidget().findChild(QToolButton)
+            self.assertEqual(chrome.text(), "Open in Chrome")
+            chrome.click()
+            start.assert_called_with(action="browser", url=SITES[KAGI])
+            window.controls(True)
+            self.assertFalse(chrome.isEnabled())
+            window.controls(False)
+            window.open_profile.click()
+            start.assert_called_with(action="browser", url="about:blank")
+
+        with patch("imagegopher.worker.subprocess.run") as run:
+            open_browser(self.root, SITES[GOOGLE])
+            args = run.call_args.args[0]
+            self.assertIn(f"--user-data-dir={session(self.root).parent}", args)
+            self.assertEqual(args[-1], SITES[GOOGLE])
+
+    def test_bing_and_yandex_can_be_selected_independently_or_together(self):
+        self.enterContext(patch("imagegopher.app.ROOT", self.root))
+        self.enterContext(patch("imagegopher.app.user_config_path", return_value=self.root))
+        window = Window()
+        self.addCleanup(window.close)
+        window.query.setText("red & blue")
+        with patch.object(window, "start") as start:
+            for provider, host in [(BING, "www.bing.com"), (YANDEX, "yandex.com")]:
+                item, = window.sites.findItems(host, Qt.MatchExactly)
+                item.setCheckState(Qt.Checked)
+                window.provider.setCurrentIndex(window.provider.findData(host))
+                self.assertEqual(window.provider.currentText(), provider)
+                self.assertTrue(window.index.isHidden())
+                window.start_visit()
+                self.assertEqual(start.call_args.kwargs["jobs"], [(provider, "red & blue")])
+            window.provider.setCurrentIndex(0)
+            window.start_visit()
+            self.assertEqual(start.call_args.kwargs["jobs"], [(BING, "red & blue"), (YANDEX, "red & blue")])
+
+    def test_combined_search_preserves_origins_and_download_settings(self):
+        db = library(self.root)
+        self.addCleanup(db.close)
+        settings = {"www.bing.com": dict(timeout=6000, index_interval=0, download_interval=300),
+                    "yandex.com": dict(timeout=9000, index_interval=0, download_interval=700)}
+        shared = (("https://cdn.example/a.jpg", "https://a.example/photo", "a", 900, 600), b"a")
+        unique = (("https://cdn.example/b.jpg", "https://b.example/photo", "b", 800, 600), b"b")
+        with (patch("imagegopher.worker.browser_context"),
+              patch("imagegopher.worker.emit"),
+              patch.object(PROVIDERS[BING], "open", return_value=[shared]) as bing,
+              patch.object(PROVIDERS[YANDEX], "open", return_value=[shared, unique]) as yandex,
+              patch("imagegopher.worker.run_downloads") as run):
+            query = "red & blue"
+            visit(None, self.root, db, [(BING, query), (YANDEX, query)], query, 1, settings)
+            self.assertEqual(bing.call_args.args[1], "https://www.bing.com/images/search?q=%22red+%26+blue%22")
+            self.assertEqual(yandex.call_args.args[1], "https://yandex.com/images/search?text=%22red+%26+blue%22")
+            download(None, self.root, db, 1, [1, 2], self.root, "{site}", settings, 2, 1)
+        origins = db.execute("SELECT provider,site FROM image_origins ORDER BY image_id")
+        self.assertEqual([tuple(row) for row in origins], [(BING, "www.bing.com"), (YANDEX, "yandex.com")])
+        jobs = run.call_args.args[1]
+        self.assertEqual([job.url for job in jobs], [shared[0][0], unique[0][0]])
+        self.assertEqual([job.timeout for job in jobs], [6000, 9000])
+        self.assertEqual([job.intervals for job in jobs], [{"www.bing.com": 0.3}, {"yandex.com": 0.7}])
+
+    def test_native_close_and_independent_job_settings(self):
+        self.enterContext(patch("imagegopher.app.ROOT", self.root))
+        self.enterContext(patch("imagegopher.app.user_config_path", return_value=self.root))
+        window = Window()
+        self.addCleanup(window.close)
+        tabs = window.tabs
+        bar = tabs.tabBar()
+        for i in range(2):
+            for side in QTabBar.ButtonPosition:
+                self.assertIsNone(bar.tabButton(i, side))
+        window.edit_provider("kagi.com")
+        fields = tabs.currentWidget().findChildren(QSpinBox)
+        for field, value in zip(fields, [45000, 250, 1000], strict=True):
+            field.setValue(value)
+        window.edit_provider("www.google.com")
+        self.assertEqual(tabs.currentWidget().findChild(QSpinBox).value(), 120000)
+        window.edit_provider("kagi.com")
+        self.assertEqual(tabs.count(), 4)
+        close, = [bar.tabButton(tabs.currentIndex(), side) for side in QTabBar.ButtonPosition
+                  if bar.tabButton(tabs.currentIndex(), side)]
+        close.click()
+        self.assertEqual(tabs.count(), 3)
+        window.edit_provider("kagi.com")
+        self.assertEqual([f.value() for f in tabs.currentWidget().findChildren(QSpinBox)],
+                         [45000, 250, 1000])
+        with patch.object(window, "process") as process:
+            window.start(action="visit")
+            settings = json.loads(process.write.call_args.args[0])["providers"]
+        self.assertEqual(settings["kagi.com"], dict(timeout=45000, index_interval=250,
+                                                   download_interval=1000))
+        self.assertEqual(settings["www.google.com"]["index_interval"], 0)
+
+    def test_google_reads_metadata_after_verification_navigation_loads(self):
+        page = Mock()
+        tile = Mock()
+        tile.get_attribute.side_effect = ["7PoImkMLpJIC-M", "https://example.org"]
+        items = page.locator.return_value
+        items.count.return_value = 1
+        items.all.return_value = [tile]
+        items.evaluate_all.return_value = ""
+
+        def loaded(state):
+            items.first.wait_for.assert_called_once_with(state="visible")
+            items.evaluate_all.return_value = (
+                '[0,"7PoImkMLpJIC-M",["https://example.org/thumb",67,45],'
+                '["https://example.org/full",2000,1350]]')
+
+        page.wait_for_load_state.side_effect = loaded
+        with patch("imagegopher.worker.emit"):
+            metadata, _ = next(google_results(page))
+        self.assertEqual(metadata[0], "https://example.org/full")
+        self.assertEqual(metadata[3:], (1350, 2000))
+
+    def test_pause_before_advancing_to_next_preview(self):
+        page = Mock()
+        results = paced_results(page, iter([1, 2]), 250)
+        self.assertEqual(next(results), 1)
+        page.wait_for_timeout.assert_not_called()
+        self.assertEqual(next(results), 2)
+        page.wait_for_timeout.assert_called_once_with(250)
+
+    def test_mixed_download_uses_origin_for_timeout_and_spacing(self):
+        db = library(self.root)
+        self.addCleanup(db.close)
+        db.execute("INSERT INTO searches(id,provider,query) VALUES(1,?,'test')", (ENABLED,))
+        for key, provider, site in [(1, KAGI, "kagi.com"), (2, GOOGLE, "www.google.com"),
+                                    (3, KAGI, "kagi.com")]:
+            db.execute("INSERT INTO images(id, search_id, url, source) VALUES(?,1,?,?)",
+                       (key, f"https://example.org/{key}", "https://example.org"))
+            db.execute("INSERT INTO image_origins VALUES(?,?,?)", (key, provider, site))
+        settings = {"kagi.com": dict(timeout=5000, download_interval=1500),
+                    "www.google.com": dict(timeout=8000, download_interval=0)}
+        now = 10
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        with (patch("imagegopher.worker.browser_context"),
+              patch("imagegopher.worker.sync_playwright") as playwright,
+              patch("imagegopher.worker.emit"), patch("imagegopher.worker.sleep", side_effect=advance) as sleep,
+              patch("imagegopher.worker.monotonic", side_effect=lambda: now)):
+            get = playwright.return_value.__enter__.return_value.request.new_context.return_value.get
+            get.return_value.body.return_value = b"GIF89a" + bytes(40)
+            download(None, self.root, db, 1, [1, 2, 3], self.root, "{query}", settings, 3, 1)
+        self.assertEqual([call.kwargs["timeout"] for call in get.call_args_list], [5000, 8000, 5000])
+        sleep.assert_called_once_with(1.5)

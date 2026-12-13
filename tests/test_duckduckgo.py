@@ -1,0 +1,67 @@
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import MagicMock, Mock, patch
+
+from imagegopher.library import DUCK, ENABLED, library
+from imagegopher.worker import download, visit
+
+
+class DuckDuckGoTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.db = library(self.root)
+        self.addCleanup(self.db.close)
+        self.settings = {"duckduckgo.com": dict(timeout=9000, index_interval=25, download_interval=750)}
+        self.browser = self.enterContext(patch("imagegopher.worker.browser_context"))
+        self.emit = self.enterContext(patch("imagegopher.worker.emit"))
+        self.page = MagicMock(url="https://duckduckgo.com/?q=flowers")
+        self.browser.return_value.pages = [self.page]
+
+    def test_automatic_index_waits_for_results_and_pages_to_limit(self):
+        page = self.page
+        first = page.expect_response.return_value.__enter__.return_value.value
+        flower = dict(image="https://cdn.example/flower.jpg", url="https://example.org/post",
+                      title="Flower", width=1600, height=900, thumbnail="https://example.org/thumb")
+        second = dict(flower, image="https://cdn.example/rose.jpg", thumbnail="https://example.org/rose")
+        first.json.return_value = {"results": [flower], "next": "/i.js?s=1"}
+        batch = {"results": [flower, second], "next": "/i.js?s=3"}
+        responses = [Mock(), Mock(), Mock()]
+        for response, body in zip(responses, [b"flower", json.dumps(batch).encode(), b"rose"]):
+            response.body.return_value = body
+        page.request.get.side_effect = responses
+        visit(None, self.root, self.db, [(DUCK, "flowers")], "flowers", 2, self.settings)
+        self.browser.assert_called_once_with(None, self.root, headless=False)
+        predicate, = page.expect_response.call_args.args
+        self.assertFalse(predicate(Mock(url="https://duckduckgo.com/i.js", status=202)))
+        self.assertTrue(predicate(Mock(url="https://duckduckgo.com/i.js?q=flowers", status=200)))
+        self.assertIn("ia=images", page.goto.call_args.args[0])
+        self.assertEqual([c.args[0] for c in page.request.get.call_args_list],
+                         [flower["thumbnail"], "https://duckduckgo.com/i.js?s=1", second["thumbnail"]])
+        for response in responses:
+            response.dispose.assert_called_once()
+        page.wait_for_timeout.assert_called_once_with(25)
+        self.assertEqual(tuple(self.db.execute("SELECT provider,site FROM searches").fetchone()),
+                         (DUCK, "duckduckgo.com"))
+        rows = self.db.execute("SELECT url,source,title,width,height,preview FROM images ORDER BY id")
+        self.assertEqual([tuple(row) for row in rows],
+                         [(item["image"], flower["url"], "Flower", 1600, 900, preview)
+                          for item, preview in [(flower, b"flower"), (second, b"rose")]])
+        self.emit.assert_called_with("indexed", 2)
+
+    def test_mixed_download_uses_original_and_duck_settings(self):
+        self.db.execute("INSERT INTO searches(id,provider,query) VALUES(1,?,'flowers')", (ENABLED,))
+        self.db.execute("""INSERT INTO images(id,search_id,url,source,preview)
+                         VALUES(1,1,'https://cdn.example/flower.jpg','https://example.org/post',X'01')""")
+        self.db.execute("INSERT INTO image_origins VALUES(1,?,'duckduckgo.com')", (DUCK,))
+        with patch("imagegopher.worker.sync_playwright") as playwright:
+            get = playwright.return_value.__enter__.return_value.request.new_context.return_value.get
+            get.return_value.body.return_value = b"GIF89a" + bytes(40)
+            download(None, self.root, self.db, 1, [1], self.root, "{site}", self.settings, 1, 1)
+        self.assertEqual(get.call_args.args, ("https://cdn.example/flower.jpg",))
+        self.assertEqual(get.call_args.kwargs["headers"]["Referer"], "https://example.org/")
+        self.assertEqual(get.call_args.kwargs["timeout"], 9000)
+        path = Path(self.db.execute("SELECT saved FROM images").fetchone()[0])
+        self.assertEqual(path.parent, self.root / "duckduckgo.com")
+        self.assertEqual(path.read_bytes(), get.return_value.body.return_value)

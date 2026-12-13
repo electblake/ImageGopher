@@ -4,15 +4,25 @@ import os
 import re
 import subprocess
 import sys
+from collections import Counter, defaultdict, deque
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import ExitStack
+from dataclasses import dataclass
 from datetime import date
 from importlib.metadata import version
+from pathlib import Path
+from queue import SimpleQueue
 from time import monotonic, sleep
 from urllib.parse import urljoin, urlsplit
-from pathlib import Path
 
 from playwright.sync_api import sync_playwright
+from PySide6.QtCore import QMimeDatabase
 
-from .library import AUTOMATIC, DUCK, ENABLED, FLICKR, GOOGLE, KAGI, WEB, library, session, target
+from .bing import bing_results
+from .library import (AUTOMATIC, BING, DUCK, ENABLED, FLICKR, GOOGLE, KAGI, WEB, YANDEX,
+                      library, session, target)
+from .provider_utils import preview_bytes, request_bytes, scripts
+from .yandex import yandex_results
 
 EXTENSIONS = {f"image/{ext}": "." + ext for ext in
               ("png", "gif", "webp", "avif", "bmp", "tiff", "heic", "heif", "jxl")}
@@ -35,9 +45,7 @@ def kagi_results(page, seen):
             if url in seen or not url.startswith(("https://", "http://")):
                 continue
             preview = items.nth(position).locator("img").first
-            preview.scroll_into_view_if_needed()
-            preview.evaluate("img => img.decode()")
-            yield metadata, preview.screenshot(type="jpeg", quality=78)
+            yield metadata, preview_bytes(preview)
         if len(seen) == before or items.count() == len(batch):
             return
 
@@ -53,9 +61,7 @@ class WebPage:
         return item
 
 
-def tiles(page, selector):
-    items = page.locator(selector)
-    items.first.wait_for(state="visible", timeout=120000)
+def tiles(page, items):
     page.evaluate("window.scrollTo(0, 0)")
     offset = 0
     while items.count() > offset:
@@ -67,20 +73,17 @@ def tiles(page, selector):
 
 
 def dom_results(page, adapter):
-    for item in tiles(page, adapter.selector):
+    items = page.locator(adapter.selector)
+    items.first.wait_for(state="visible")
+    for item in tiles(page, items):
         preview = adapter.preview(item)
         preview.scroll_into_view_if_needed()
         preview.evaluate("img => img.decode()")
         yield item.evaluate(adapter.metadata), preview.screenshot(type="jpeg", quality=78)
 
 
-def scripts(page):
-    return page.locator("script:not([src])").evaluate_all(
-        "nodes => nodes.map(n => n.textContent).join('\\n')")
-
-
 def google_results(page):
-    selector = "[data-docid][data-lpage]:visible"
+    items = page.locator("[data-docid][data-lpage]:visible")
     pattern = r'"([\w-]+)",\["https?[^"]+",\d+,\d+\],(\["https?[^"]+",\d+,\d+\])'
     # The initial grid is embedded in scripts. Scrolling delivers more records via /search.
     batches = []
@@ -91,8 +94,11 @@ def google_results(page):
             batches.append(response)
 
     page.on("response", capture)
+    items.first.wait_for(state="visible")
+    # Verification can navigate to a new document whose grid precedes its metadata scripts.
+    page.wait_for_load_state("load")
     originals = dict(re.findall(pattern, scripts(page)))
-    for tile in tiles(page, selector):
+    for tile in tiles(page, items):
         while batches:
             # Each appended tile's metadata is a JSON array encoded as a string.
             body = batches.pop(0).text()
@@ -102,59 +108,67 @@ def google_results(page):
         key = tile.get_attribute("data-docid")
         url, height, width = json.loads(originals[key])
         img = tile.locator("img").first
-        img.scroll_into_view_if_needed()
-        img.evaluate("img => img.decode()")
+        thumbnail = preview_bytes(img)
         source = tile.get_attribute("data-lpage")
-        yield (url, source, img.get_attribute("alt"), width, height), img.screenshot(type="jpeg")
+        yield (url, source, img.get_attribute("alt"), width, height), thumbnail
 
 
-def flickr_results(page):
-    photos = page.locator(".photo-list-photo-view:has(a.overlay)")
-    photos.first.wait_for()
-    sizes = {}
-    for record in re.findall(r'\{"displayUrl":"[^"]+","width":\d+,"height":\d+,"url":"[^"]+"\}', scripts(page)):
-        size = json.loads(record)
-        key = size["url"].split("/")[-1].split("_")[0]
-        if key not in sizes or size["width"] > sizes[key]["width"]:
-            sizes[key] = size
-    for photo in photos.all():
-        link = photo.locator("a.overlay")
-        source = link.evaluate("a => a.href")
-        size = sizes[urlsplit(source).path.rstrip("/").split("/")[-1]]
-        metadata = (urljoin(page.url, size["url"]), source, link.get_attribute("aria-label"),
-                    size["width"], size["height"])
-        img = photo.locator(".photo-list-photo-container > img")
-        img.scroll_into_view_if_needed()
-        img.evaluate("img => img.decode()")
-        yield metadata, img.screenshot(type="jpeg")
+def flickr_results(page, url, seen, timeout):
+    marker = '"main":{"search-photos-lite-models":'
+    decoder = json.JSONDecoder()
+    number = 1
+    while True:
+        address = url if number == 1 else f"{url}&page={number}"
+        page.goto(address, wait_until="domcontentloaded")
+        script = scripts(page)
+        models, _ = decoder.raw_decode(script, script.index(marker) + len(marker))
+        photos = models[0]["data"]["photos"]["data"]
+        # Flickr pads earlier pages with nulls in the embedded collection.
+        for entry in photos["_data"]:
+            if entry is None:
+                continue
+            photo = entry["data"]
+            sizes = [size["data"] for size in photo["sizes"]["data"].values()]
+            largest = max(sizes, key=lambda size: size["width"] * size["height"])
+            image = urljoin(page.url, largest["url"])
+            if image in seen:
+                continue
+            source = f"https://www.flickr.com/photos/{photo['ownerNsid']}/{photo['id']}/"
+            metadata = (image, source, photo["title"], largest["width"], largest["height"])
+            preview = min(sizes, key=lambda size: abs(max(size["width"], size["height"]) - 320))
+            yield metadata, request_bytes(page, urljoin(page.url, preview["url"]), timeout)
+        if photos["fetchedEnd"] or len(photos["_data"]) >= photos["totalItems"]:
+            return
+        number += 1
 
 
-def duck_results(page, responses):
-    page.wait_for_timeout(250)
-    for response in responses:
-        for result in response.json()["results"]:
-            thumb = page.request.get(result["thumbnail"], fail_on_status_code=True)
-            yield (result["image"], result["url"], result["title"],
-                   result["width"], result["height"]), thumb.body()
-            thumb.dispose()
-        page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
-        page.wait_for_timeout(1200)
+def duck_results(page, seen, timeout, batch):
+    while True:
+        for result in batch["results"]:
+            url = result["image"]
+            if url in seen or not url.startswith(("https://", "http://")):
+                continue
+            metadata = (url, result["url"], result["title"], result["width"], result["height"])
+            yield metadata, request_bytes(page, result["thumbnail"], timeout)
+        if "next" not in batch:
+            return
+        batch = json.loads(request_bytes(page, urljoin(page.url, batch["next"]), timeout))
 
 
 def emit(*values):
     print(json.dumps(values), flush=True)
 
 
-def index(db, page, provider, site, limit, responses, seen, collection, search):
+def paced_results(page, results, interval):
+    for result in results:
+        yield result
+        if interval:
+            page.wait_for_timeout(interval)
+
+
+def index(db, page, provider, site, limit, results, seen, collection, search, settings):
     before = len(seen)
-    results = {
-        KAGI: lambda: kagi_results(page, seen),
-        WEB: lambda: dom_results(page, WebPage),
-        GOOGLE: lambda: google_results(page),
-        FLICKR: lambda: flickr_results(page),
-        DUCK: lambda: duck_results(page, responses),
-    }[provider]()
-    for metadata, thumbnail in results:
+    for metadata, thumbnail in paced_results(page, results, settings["index_interval"]):
         if provider == WEB:
             url, source, title, width, height, linked = metadata
         else:
@@ -181,11 +195,11 @@ def index(db, page, provider, site, limit, responses, seen, collection, search):
     return search
 
 
-def open_browser(root):
+def open_browser(root, url):
     chrome = Path(os.environ["ProgramFiles"]) / "Google/Chrome/Application/chrome.exe"
     profile = session(root).parent
     subprocess.run([str(chrome), f"--user-data-dir={profile}", "--no-first-run",
-                    "--no-default-browser-check", "--disable-background-mode", "about:blank"], check=True)
+                    "--no-default-browser-check", "--disable-background-mode", url], check=True)
 
 
 def browser_context(playwright, root, *, headless):
@@ -194,42 +208,110 @@ def browser_context(playwright, root, *, headless):
         profile, channel="chrome", headless=headless)
 
 
-def open_results(page, provider, site, url, automatic):
-    responses = []
-    if provider == DUCK:
-        def capture(response):
-            parsed = urlsplit(response.url)
-            if parsed.hostname == site and parsed.path == "/i.js" and response.status == 200:
-                responses.append(response)
-        page.on("response", capture)
-    emit("provider", site)
-    page.goto(url, wait_until="domcontentloaded", timeout=120000)
-    if automatic:
-        if provider in AUTOMATIC:
-            emit("indexing", provider)
+class Provider:
+    visible = False
+    source_referer = False
+
+    def open(self, page, url, seen, timeout):
+        page.goto(url, wait_until="domcontentloaded")
         page.wait_for_load_state("load")
-    else:
-        emit("ready")
-        if input() == "cancel":
-            return None
-    return responses
+        return self.results(page, seen)
+
+    def headers(self, agent, source):
+        headers = {"User-Agent": agent}
+        if self.source_referer:
+            headers["Referer"] = urljoin(source, "/")
+        return headers
 
 
-def visit(playwright, root, db, jobs, query, limit):
+class Kagi(Provider):
+    source_referer = True
+    results = staticmethod(kagi_results)
+
+
+class Google(Provider):
+    visible = True
+
+    def open(self, page, url, seen, timeout):
+        page.goto(url, wait_until="domcontentloaded")
+        return google_results(page)
+
+
+class Flickr(Provider):
+    source_referer = True
+    open = staticmethod(flickr_results)
+
+
+class Bing(Provider):
+    source_referer = True
+    open = staticmethod(bing_results)
+
+
+class Yandex(Provider):
+    visible = True
+    source_referer = True
+    open = staticmethod(yandex_results)
+
+
+class Web(Provider):
+    def results(self, page, seen):
+        return dom_results(page, WebPage)
+
+
+class DuckDuckGo(Provider):
+    visible = True
+    source_referer = True
+
+    def open(self, page, url, seen, timeout):
+        def image_batch(response):
+            parsed = urlsplit(response.url)
+            return (parsed.hostname == "duckduckgo.com" and parsed.path == "/i.js"
+                    and response.status == 200)
+
+        # The first batch can arrive before DOMContentLoaded or after verification.
+        with page.expect_response(image_batch, timeout=timeout) as first:
+            page.goto(url, wait_until="domcontentloaded")
+        return duck_results(page, seen, timeout, first.value.json())
+
+
+PROVIDERS = {
+    KAGI: Kagi(),
+    GOOGLE: Google(),
+    FLICKR: Flickr(),
+    DUCK: DuckDuckGo(),
+    BING: Bing(),
+    YANDEX: Yandex(),
+    WEB: Web(),
+}
+
+
+def visit(playwright, root, db, jobs, query, limit, providers):
     multiple = len(jobs) > 1
     automatic = multiple or jobs[0][0] in AUTOMATIC
-    context = browser_context(playwright, root, headless=automatic)
+    visible = any(PROVIDERS[name].visible for name, _ in jobs)
+    context = browser_context(playwright, root, headless=automatic and not visible)
     seen = set()
     search = None
     for position, (provider, term) in enumerate(jobs):
         site, url = target(provider, term)
         page = context.pages[0] if position == 0 else context.new_page()
-        responses = open_results(page, provider, site, url, automatic)
-        if responses is None:
-            context.close()
-            return
+        settings = providers[site]
+        page.set_default_timeout(settings["timeout"])
+        adapter = PROVIDERS[provider]
+        emit("provider", site)
+        if provider in AUTOMATIC:
+            emit("indexing", provider)
+        if adapter.visible:
+            page.bring_to_front()
+            emit("log", f"Complete any {provider} verification in Chrome. Indexing starts when images appear.")
+        results = adapter.open(page, url, seen, settings["timeout"])
+        if not automatic:
+            emit("ready")
+            if input() == "cancel":
+                context.close()
+                return
         collection = (ENABLED, query, "") if multiple else (provider, term, site)
-        search = index(db, page, provider, site, limit, responses, seen, collection, search)
+        search = index(db, page, provider, site, limit, results, seen, collection, search, settings)
         if position:
             page.close()
     context.close()
@@ -247,15 +329,125 @@ def download_directory(base, folder_format, query, site, today):
     return base / (base / name).resolve().relative_to(base)
 
 
-def download(playwright, root, db, search, ids, folder, folder_format):
+@dataclass(frozen=True)
+class Download:
+    key: int
+    url: str
+    directory: Path
+    headers: dict
+    timeout: int
+    host: str
+    intervals: dict
+
+
+def download_thread(inbox, state):
+    # Playwright's synchronous API and its event loop belong to this thread.
+    with sync_playwright() as playwright:
+        client = playwright.request.new_context(storage_state=state)
+        mime_types = QMimeDatabase()
+        while (task := inbox.get()) is not None:
+            job, result = task
+            response = client.get(job.url, headers=job.headers, timeout=job.timeout)
+            if response.ok:
+                body = response.body()
+                mime = mime_types.mimeTypeForData(body).name()
+                if mime.startswith("image/"):
+                    path = job.directory / (f"image-{job.key:06}" + EXTENSIONS[mime])
+                    with path.open("xb") as output:
+                        output.write(body)
+                    event = ("saved", job.key, str(path))
+                else:
+                    event = ("skipped", job.key, f"Non-image response: {mime}", job.url)
+                del body
+            else:
+                event = ("skipped", job.key, f"HTTP {response.status}", job.url)
+            response.dispose()
+            result.set_result(event)
+        client.dispose()
+
+
+def next_download(pending, hosts, threads_per_host, busy, deadlines):
+    now = monotonic()
+    wake = None
+    for group, queue in pending.items():
+        job = queue[0]
+        if hosts[job.host] >= threads_per_host or busy.intersection(job.intervals):
+            continue
+        ready = max((deadlines.get(k, 0) for k in job.intervals), default=0)
+        if ready <= now:
+            queue.popleft()
+            if not queue:
+                del pending[group]
+            return job, None
+        wake = ready if wake is None else min(wake, ready)
+    return None, wake
+
+
+def run_downloads(db, jobs, state, threads, threads_per_host):
+    # Only the coordinator owns scheduling, SQLite and the stdout event stream.
+    pending = defaultdict(deque)
+    for job in jobs:
+        pending[job.host, tuple(job.intervals)].append(job)
+    active = {}
+    hosts = Counter()
+    busy = set()
+    deadlines = {}
+    idle = []
+    workers = set()
+    started = 0
+    with ThreadPoolExecutor(max_workers=threads) as pool, ExitStack() as shutdown:
+        while pending or active:
+            wake = None
+            if len(active) < threads:
+                job, wake = next_download(pending, hosts, threads_per_host, busy, deadlines)
+                if job is not None:
+                    if idle:
+                        inbox = idle.pop()
+                    else:
+                        inbox = SimpleQueue()
+                        shutdown.callback(inbox.put, None)
+                        workers.add(pool.submit(download_thread, inbox, state))
+                    result = Future()
+                    active[result] = (job, inbox)
+                    hosts[job.host] += 1
+                    busy.update(job.intervals)
+                    started += 1
+                    emit("log", f"Downloading {started}/{len(jobs)}  {job.url}")
+                    inbox.put((job, result))
+                    continue
+            timeout = None if wake is None else max(0, wake - monotonic())
+            if not active:
+                emit("log", f"Waiting {timeout:.1f} s for the next download interval")
+                sleep(timeout)
+                continue
+            # Wait on the thread lifetimes too, so a failed request surfaces immediately.
+            done, _ = wait(workers.union(active), timeout=timeout, return_when=FIRST_COMPLETED)
+            for future in done:
+                event = future.result()
+                job, inbox = active.pop(future)
+                idle.append(inbox)
+                hosts[job.host] -= 1
+                busy.difference_update(job.intervals)
+                for key, interval in job.intervals.items():
+                    deadlines[key] = monotonic() + interval
+                if event[0] == "saved":
+                    db.execute("UPDATE images SET saved=? WHERE id=?", (event[2], job.key))
+                    db.commit()
+                emit(*event)
+    for worker in workers:
+        worker.result()
+
+
+def download(playwright, root, db, search, ids, folder, folder_format, providers, threads, threads_per_host):
     base = Path(folder).resolve()
     today = date.today().isoformat()
     directories = set()
     context = browser_context(playwright, root, headless=True)
-    client = context.request
+    state = context.storage_state()
+    context.close()
     agent = f"ImageGopher/{version('imagegopher')} (desktop image downloader)"
-    next_wikimedia = 0
-    for position, key in enumerate(ids, 1):
+    jobs = []
+    for key in ids:
         image = db.execute("""SELECT images.url, images.source, searches.query,
                             CASE WHEN searches.provider=? THEN o.site ELSE searches.site END AS site,
                             CASE WHEN searches.provider=? THEN o.provider ELSE searches.provider END AS provider
@@ -269,32 +461,18 @@ def download(playwright, root, db, search, ids, folder, folder_format):
             directory.mkdir(parents=True, exist_ok=True)
             directories.add(directory)
             emit("directory", str(directory))
-        headers = {"User-Agent": agent}
-        if image["provider"] == KAGI:
-            headers["Referer"] = urljoin(image["source"], "/")
+        headers = PROVIDERS[image["provider"]].headers(agent, image["source"])
         host = urlsplit(image["url"]).hostname
         wikimedia = host == "wikimedia.org" or host.endswith(".wikimedia.org")
-        if wikimedia and next_wikimedia > monotonic():
-            emit("log", "Waiting between Wikimedia downloads…")
-            sleep(max(0, next_wikimedia - monotonic()))
-        emit("log", f"Downloading {position}/{len(ids)}  {image['url']}")
-        response = client.get(image["url"], headers=headers, timeout=120000)
+        site = image["site"]
+        settings = providers[site]
+        intervals = {}
+        if settings["download_interval"]:
+            intervals[site] = settings["download_interval"] / 1000
         if wikimedia:
-            next_wikimedia = monotonic() + 10
-        if not response.ok:
-            emit("skipped", key, response.status, image["url"])
-            response.dispose()
-            continue
-        mime = response.headers["content-type"].partition(";")[0].lower()
-        path = directory / (f"image-{key:06}" + EXTENSIONS[mime])
-        body = response.body()
-        response.dispose()
-        with path.open("xb") as output:
-            output.write(body)
-        db.execute("UPDATE images SET saved=? WHERE id=?", (str(path), key))
-        db.commit()
-        emit("saved", key, str(path))
-    context.close()
+            intervals["Wikimedia"] = 10
+        jobs.append(Download(key, image["url"], directory, headers, settings["timeout"], host, intervals))
+    run_downloads(db, jobs, state, threads, threads_per_host)
     emit("downloaded", os.path.commonpath(directories))
 
 
@@ -302,7 +480,7 @@ def main():
     job = json.loads(input())
     root = Path(job.pop("root"))
     if job["action"] == "browser":
-        open_browser(root)
+        open_browser(root, job["url"])
         return
     db = library(root)
     with sync_playwright() as playwright:
