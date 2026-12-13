@@ -1,4 +1,3 @@
-import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,14 +20,16 @@ class DuckDuckGoTests(unittest.TestCase):
 
     def test_automatic_index_waits_for_results_and_pages_to_limit(self):
         page = self.page
-        first = page.expect_response.return_value.__enter__.return_value.value
+        first, following = MagicMock(), MagicMock()
+        page.expect_response.side_effect = [first, following]
         flower = dict(image="https://cdn.example/flower.jpg", url="https://example.org/post",
                       title="Flower", width=1600, height=900, thumbnail="https://example.org/thumb")
         second = dict(flower, image="https://cdn.example/rose.jpg", thumbnail="https://example.org/rose")
-        first.json.return_value = {"results": [flower], "next": "/i.js?s=1"}
+        first.__enter__.return_value.value.json.return_value = {"results": [flower], "next": "/i.js?s=1"}
         batch = {"results": [flower, second], "next": "/i.js?s=3"}
-        responses = [Mock(), Mock(), Mock()]
-        for response, body in zip(responses, [b"flower", json.dumps(batch).encode(), b"rose"]):
+        following.__enter__.return_value.value.json.return_value = batch
+        responses = [Mock(), Mock()]
+        for response, body in zip(responses, [b"flower", b"rose"]):
             response.body.return_value = body
         page.request.get.side_effect = responses
         visit(None, self.root, self.db, [(DUCK, "flowers")], "flowers", 2, self.settings)
@@ -37,8 +38,9 @@ class DuckDuckGoTests(unittest.TestCase):
         self.assertFalse(predicate(Mock(url="https://duckduckgo.com/i.js", status=202)))
         self.assertTrue(predicate(Mock(url="https://duckduckgo.com/i.js?q=flowers", status=200)))
         self.assertIn("ia=images", page.goto.call_args.args[0])
+        page.evaluate.assert_called_once_with("window.scrollTo(0, document.documentElement.scrollHeight)")
         self.assertEqual([c.args[0] for c in page.request.get.call_args_list],
-                         [flower["thumbnail"], "https://duckduckgo.com/i.js?s=1", second["thumbnail"]])
+                         [flower["thumbnail"], second["thumbnail"]])
         for response in responses:
             response.dispose.assert_called_once()
         page.wait_for_timeout.assert_called_once_with(25)
