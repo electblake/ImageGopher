@@ -1,10 +1,13 @@
 import codecs
 import json
 import logging
+import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from platformdirs import user_config_path
 from PySide6.QtCore import QProcess, QSettings, QSignalBlocker, QSize, Qt, QTimer, QUrl, Signal
@@ -14,14 +17,14 @@ from PySide6.QtWidgets import (
     QMainWindow, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QInputDialog, QGroupBox,
     QApplication, QComboBox, QDockWidget, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox,
-    QCheckBox, QFormLayout, QMenu, QTabBar, QToolButton, QVBoxLayout, QWidget,
+    QCheckBox, QFormLayout, QMenu, QMessageBox, QTabBar, QToolButton, QVBoxLayout, QWidget,
 )
 
 import qt_themes
 from superqt import QRangeSlider
 from tqdm import tqdm
 
-from .library import AUTOMATIC, ENABLED, ROOT, SITES, WEB, library, session
+from .library import AUTOMATIC, ENABLED, ROOT, SITES, WEB, library
 
 PROVIDER_FIELDS = {
     "timeout": ("Timeout", 1, 120000),
@@ -135,17 +138,198 @@ class ThumbnailDelegate(QStyledItemDelegate):
             painter.restore()
 
 
+class MemorySettings:
+    def __init__(self):
+        self.values = {}
+
+    def value(self, key, default, type=None):
+        value = self.values.get(key, default)
+        return type(value) if type else value
+
+    def setValue(self, key, value):
+        self.values[key] = value
+
+    def remove(self, key):
+        self.values.pop(key, None)
+
+
+class ProfileName(QLineEdit):
+    renamed = Signal(str)
+
+    def __init__(self, name):
+        super().__init__(name)
+        self.setReadOnly(True)
+        self.setFrame(False)
+        self.setToolTip(name)
+        self.setCursorPosition(0)
+        self.returnPressed.connect(self.clearFocus)
+
+    def mouseDoubleClickEvent(self, event):
+        if self.isReadOnly() and event.button() == Qt.LeftButton:
+            self.original = self.text()
+            self.setReadOnly(False)
+            self.setFrame(True)
+            self.setFocus()
+            self.selectAll()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def keyPressEvent(self, event):
+        if not self.isReadOnly() and event.key() == Qt.Key_Escape:
+            self.setText(self.original)
+            self.clearFocus()
+            return
+        super().keyPressEvent(event)
+
+    def focusOutEvent(self, event):
+        if not self.isReadOnly():
+            name = self.text().strip()
+            if name and name != self.original:
+                self.renamed.emit(name)
+                self.setToolTip(name)
+            self.setText(name if name else self.original)
+            self.setCursorPosition(0)
+            self.setFrame(False)
+            self.setReadOnly(True)
+        super().focusOutEvent(event)
+
+
+class BrowserProfiles(QDockWidget):
+    changed = Signal()
+    open_requested = Signal(str)
+
+    def __init__(self, window):
+        super().__init__("Browser Profiles", window)
+        self.settings = window.settings
+        self.default_base = window.root / "profiles"
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.addWidget(QLabel("Profiles folder"))
+        self.path = QLineEdit(self.settings.value("profiles/base", str(self.default_base)))
+        self.path.editingFinished.connect(self.apply_folder)
+        layout.addWidget(self.path)
+        browse = button("Browse…", self.browse)
+        browse.setEnabled(window.temporary_profile is None)
+        self.path.setReadOnly(window.temporary_profile is not None)
+        layout.addLayout(row(browse, button("Open folder", self.open_folder)))
+        layout.addWidget(QLabel("Active profile"))
+        self.active = QComboBox()
+        self.active.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.active.currentIndexChanged.connect(self.select_profile)
+        layout.addWidget(self.active)
+        self.sessions = QListWidget()
+        self.sessions.setSelectionMode(QListWidget.NoSelection)
+        self.sessions.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        layout.addWidget(self.sessions)
+        layout.addWidget(button("Add session…", self.add_session))
+        self.setWidget(panel)
+        self.base = Path(self.path.text())
+        self.base.mkdir(parents=True, exist_ok=True)
+        self.populate(self.settings.value("profiles/active", ""))
+
+    @property
+    def profile(self):
+        return self.base / self.active.currentData()
+
+    def open_folder(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.base)))
+
+    def browse(self):
+        folder = QFileDialog.getExistingDirectory(self, "Profiles folder", str(self.base))
+        if folder:
+            self.path.setText(folder)
+            self.apply_folder()
+
+    def apply_folder(self):
+        base = Path(self.path.text()).expanduser().absolute()
+        if base != self.base:
+            base.mkdir(parents=True, exist_ok=True)
+            self.base = base
+            self.settings.setValue("profiles/base", str(base))
+            self.populate("")
+        self.path.setText(str(base))
+
+    def create_session(self, name):
+        folder = self.base / f"session-{uuid4().hex}"
+        folder.mkdir()
+        (folder / "imagegopher.txt").write_text(name, encoding="utf-8")
+        return folder.name
+
+    def add_session(self):
+        name, accepted = QInputDialog.getText(self, "Add session", "Profile name")
+        if accepted and name.strip():
+            self.populate(self.create_session(name.strip()))
+
+    def rename_session(self, folder, name):
+        (folder / "imagegopher.txt").write_text(name, encoding="utf-8")
+        self.active.setItemText(self.active.findData(folder.name), name)
+
+    def delete_session(self, folder):
+        name = self.active.itemText(self.active.findData(folder.name))
+        answer = QMessageBox.question(
+            self, "Delete session", f'Permanently delete “{name}” and its Chrome data?\n\n{folder}',
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer == QMessageBox.Yes:
+            shutil.rmtree(folder)
+            self.populate(self.active.currentData())
+
+    def populate(self, selected):
+        profiles = {}
+        # Keep existing Chrome data in its original host-encoded directories.
+        if self.base == self.default_base:
+            for host, name in (("www.google.com", "Default"), ("kagi.com", "Kagi")):
+                folder = self.base / host.encode().hex()
+                if folder.is_dir():
+                    marker = folder / "imagegopher.txt"
+                    profiles[folder.name] = marker.read_text(encoding="utf-8") if marker.is_file() else name
+        for marker in sorted(self.base.glob("session-*/imagegopher.txt")):
+            profiles[marker.parent.name] = marker.read_text(encoding="utf-8")
+        if not profiles:
+            profiles[self.create_session("Default")] = "Default"
+        self.sessions.clear()
+        with QSignalBlocker(self.active):
+            self.active.clear()
+            for key, name in profiles.items():
+                self.active.addItem(name, key)
+                folder = self.base / key
+                widget = QWidget()
+                label = ProfileName(name)
+                label.renamed.connect(lambda text, p=folder: self.rename_session(p, text))
+                buttons = row(label,
+                              button("Open", lambda checked, p=folder: self.open_requested.emit(str(p))),
+                              button("Delete", lambda checked, p=folder: self.delete_session(p)))
+                buttons.setContentsMargins(4, 2, 4, 2)
+                buttons.setStretch(0, 1)
+                widget.setLayout(buttons)
+                item = QListWidgetItem(self.sessions)
+                item.setSizeHint(QSize(0, widget.sizeHint().height()))
+                self.sessions.setItemWidget(item, widget)
+            if selected in profiles:
+                self.active.setCurrentIndex(self.active.findData(selected))
+        self.select_profile()
+
+    def select_profile(self):
+        self.settings.setValue("profiles/active", self.active.currentData())
+        self.changed.emit()
+
+
 class Window(QMainWindow):
     activity_message = Signal(str)
     ALL_PROVIDERS = "All"
 
-    def __init__(self):
+    def __init__(self, *, no_profile=False):
         super().__init__()
-        self.db = library(ROOT)
-        config = user_config_path("ImageGopher", appauthor=False, ensure_exists=True)
-        self.settings = QSettings(str(config / "settings.ini"), QSettings.IniFormat)
+        self.temporary_profile = TemporaryDirectory(prefix="ImageGopher-") if no_profile else None
+        if no_profile:
+            self.root = Path(self.temporary_profile.name)
+            self.settings = MemorySettings()
+        else:
+            self.root = ROOT
+            config = user_config_path("ImageGopher", appauthor=False, ensure_exists=True)
+            self.settings = QSettings(str(config / "settings.ini"), QSettings.IniFormat)
+        self.db = library(self.root)
         self.setWindowTitle("ImageGopher")
-        self.resize(1500, 640)
+        self.resize(1350, 960)
         self.view_menu = self.menuBar().addMenu("&View")
         self.themes()
         self.tabs = QTabWidget()
@@ -156,7 +340,7 @@ class Window(QMainWindow):
         self.provider.addItem(self.ALL_PROVIDERS, "")
         self.enabled = {}
         self.web_mode = False
-        self.query = QLineEdit("Torri Higginson")
+        self.query = QLineEdit()
         self.query.setClearButtonEnabled(True)
         self.limit = QSpinBox()
         self.limit.setRange(1, 10000)
@@ -171,17 +355,19 @@ class Window(QMainWindow):
         body.addLayout(row(self.provider, self.query, QLabel("Limit per site"), self.limit,
                            self.visit, self.stop, self.clear, self.index))
         self.history = QComboBox()
+        self.search = None
+        self.history.setPlaceholderText("Select from History")
         self.history.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.history.currentIndexChanged.connect(self.load_search)
-        self.history.activated.connect(self.restore_query)
+        self.load_history = button("Load", lambda: self.load_search(self.history.currentIndex()))
+        self.history.currentIndexChanged.connect(self.update_history_load)
         self.heading = QLabel()
         self.select = button("Select all", self.select_all)
         self.download = button("Download", self.start_download)
-        history = row(QLabel("History"), self.history, self.heading, self.select, self.download)
+        history = row(self.history, self.load_history, self.heading, self.select, self.download)
         self.only_links = QCheckBox("Only links")
         self.only_links.toggled.connect(self.filter_images)
         history.insertWidget(3, self.only_links)
-        history.setStretch(1, 1)
+        history.setStretch(0, 1)
         body.addLayout(history)
         self.width_filter = DimensionFilter("Width")
         self.height_filter = DimensionFilter("Height")
@@ -206,7 +392,12 @@ class Window(QMainWindow):
         self.cancel = button("Cancel", lambda: self.proceed("cancel"))
         self.statusBar().addPermanentWidget(self.cancel)
         self.image_providers()
+        self.history_panel()
         self.output_settings()
+        self.profiles = BrowserProfiles(self)
+        self.addDockWidget(Qt.RightDockWidgetArea, self.profiles)
+        self.view_menu.addAction(self.profiles.toggleViewAction())
+        self.profiles.open_requested.connect(lambda path: self.open_browser("about:blank", path))
         self.activity_panel()
         self.resizeDocks([self.providers_dock, self.output_dock], [330, 280], Qt.Horizontal)
         self.resizeDocks([self.activity_dock], [180], Qt.Vertical)
@@ -229,10 +420,12 @@ class Window(QMainWindow):
         self.provider.currentIndexChanged.connect(self.switch)
         self.query.textChanged.connect(self.refresh_session)
         self.busy = False
+        self.profiles.changed.connect(self.refresh_session)
+        self.profiles.changed.connect(self.update_actions)
         self.trim_history(self.history_limit.value())
         self.refresh_providers()
         self.controls(False)
-        if self.settings.contains("geometry"):
+        if not no_profile and self.settings.contains("geometry"):
             self.restoreGeometry(self.settings.value("geometry"))
         self.provider_usage_timer = QTimer(self)
         self.provider_usage_timer.timeout.connect(self.refresh_provider_usage)
@@ -298,7 +491,9 @@ class Window(QMainWindow):
         panel = QWidget()
         layout = QVBoxLayout(panel)
         layout.addWidget(QLabel("Download folder"))
-        self.path = QLineEdit(self.settings.value("folder", str(Path.home() / "Downloads" / "ImageGopher")))
+        default_folder = "" if self.temporary_profile else str(Path.home() / "Downloads" / "ImageGopher")
+        self.path = QLineEdit(self.settings.value("folder", default_folder))
+        self.path.setPlaceholderText("Choose a download folder")
         self.path.textChanged.connect(self.set_folder)
         self.choose = button("Browse…", self.choose_folder)
         self.folder = button("Open folder", self.open_folder)
@@ -318,35 +513,30 @@ class Window(QMainWindow):
         self.addDockWidget(Qt.RightDockWidgetArea, self.output_dock)
         self.view_menu.addAction(self.output_dock.toggleViewAction())
 
-    def settings_page(self):
-        page = QWidget()
-        self.tabs.addTab(page, "Settings")
-        layout = QVBoxLayout(page)
-        group = QGroupBox("Browser Profile")
-        profile = QVBoxLayout(group)
-        self.profile_path = QLineEdit(str(session(ROOT).parent))
-        self.profile_path.setReadOnly(True)
-        profile.addLayout(row(QLabel("Folder"), self.profile_path))
-        self.open_profile = button("Open Chrome", lambda: self.open_browser("about:blank"))
-        self.profile_folder = button("Open folder", lambda: QDesktopServices.openUrl(
-            QUrl.fromLocalFile(self.profile_path.text())))
-        buttons = row(self.open_profile, self.profile_folder)
-        buttons.addStretch()
-        profile.addLayout(buttons)
-        layout.addWidget(group)
-
-        history = QGroupBox("History")
+    def history_panel(self):
+        self.history_dock = QDockWidget("History", self)
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
         self.history_limit = QSpinBox()
         self.history_limit.setRange(1, 10000)
         self.history_limit.setKeyboardTracking(False)
         self.history_limit.setValue(self.settings.value("history_limit", 20, type=int))
         self.history_limit.valueChanged.connect(self.set_history_limit)
         self.clear_history = button("Clear history", lambda: self.trim_history(0))
-        actions = row(QLabel("History limit"), self.history_limit, self.clear_history)
-        actions.addStretch()
-        history.setLayout(actions)
-        layout.addWidget(history)
+        layout.addLayout(row(QLabel("History limit"), self.history_limit))
+        self.history_list = QListWidget()
+        self.history_list.setSelectionMode(QListWidget.NoSelection)
+        self.history_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        layout.addWidget(self.history_list)
+        layout.addWidget(self.clear_history)
+        self.history_dock.setWidget(panel)
+        self.addDockWidget(Qt.LeftDockWidgetArea, self.history_dock)
+        self.view_menu.addAction(self.history_dock.toggleViewAction())
 
+    def settings_page(self):
+        page = QWidget()
+        self.tabs.addTab(page, "Settings")
+        layout = QVBoxLayout(page)
         downloads = QGroupBox("Downloads")
         form = QFormLayout(downloads)
         self.download_threads = QSpinBox()
@@ -367,21 +557,28 @@ class Window(QMainWindow):
         self.trim_history(limit)
 
     def trim_history(self, limit):
-        cutoff = self.db.execute(
-            "SELECT id FROM searches ORDER BY id DESC LIMIT 1 OFFSET ?", (limit,)
-        ).fetchone()
-        if cutoff is None:
-            return
+        expired = {r["id"] for r in self.db.execute(
+            "SELECT id FROM searches ORDER BY id DESC LIMIT -1 OFFSET ?", (limit,))}
+        if expired:
+            self.delete_searches(expired)
+
+    def delete_searches(self, ids):
+        keys = (json.dumps(list(ids)),)
         self.db.execute("""
             DELETE FROM image_origins WHERE image_id IN
-            (SELECT id FROM images WHERE search_id <= ?)""", cutoff)
-        self.db.execute("DELETE FROM images WHERE search_id <= ?", cutoff)
-        self.db.execute("DELETE FROM searches WHERE id <= ?", cutoff)
+            (SELECT id FROM images WHERE search_id IN (SELECT value FROM json_each(?)))""", keys)
+        self.db.execute("DELETE FROM images WHERE search_id IN (SELECT value FROM json_each(?))", keys)
+        self.db.execute("DELETE FROM searches WHERE id IN (SELECT value FROM json_each(?))", keys)
         self.db.commit()
 
-        while self.history.count() and self.history.itemData(self.history.count() - 1) <= cutoff["id"]:
-            self.history.removeItem(self.history.count() - 1)
-        if self.history.currentIndex() == -1:
+        if self.history.currentData() in ids:
+            self.history.setCurrentIndex(-1)
+        for i in reversed(range(self.history.count())):
+            if self.history.itemData(i) in ids:
+                self.history.removeItem(i)
+                self.history_list.takeItem(i)
+        if self.search in ids:
+            self.search = None
             self.grid.clear()
             self.update_actions()
 
@@ -452,7 +649,8 @@ class Window(QMainWindow):
 
     def reset_provider_usage(self, site):
         self.settings.remove(f"providers/{site}/last_used")
-        self.settings.sync()
+        if self.temporary_profile is None:
+            self.settings.sync()
         self.refresh_provider_usage()
 
     def edit_provider(self, site):
@@ -513,7 +711,7 @@ class Window(QMainWindow):
         host.setData(Qt.UserRole, url)
         host.setData(Qt.UserRole + 1, name)
         action = QAction("Open in Chrome", self)
-        action.triggered.connect(lambda: self.open_browser(url))
+        action.triggered.connect(lambda: self.open_browser(url, str(self.profiles.profile)))
         self.chrome_actions[site] = action
         checked = self.settings.value("enabled/" + site, False, type=bool)
         host.setCheckState(Qt.Checked if checked else Qt.Unchecked)
@@ -552,10 +750,10 @@ class Window(QMainWindow):
         host = self.provider.currentData()
         return [host] if host else list(self.enabled)
 
-    def open_browser(self, url):
+    def open_browser(self, url, profile):
         self.done = ""
         self.status.setText("Chrome open")
-        self.start(action="browser", url=url)
+        self.start(action="browser", url=url, profile=profile)
 
     def switch(self):
         hosts = self.selected_hosts()
@@ -568,6 +766,8 @@ class Window(QMainWindow):
         self.visit.setText("Open" if self.web_mode else "Search")
         self.index.setVisible(len(hosts) == 1 and self.enabled[hosts[0]][0] not in AUTOMATIC)
         self.history.clear()
+        self.history_list.clear()
+        self.search = None
         self.grid.clear()
         for search in self.db.execute("""
             SELECT * FROM searches WHERE EXISTS (
@@ -577,6 +777,7 @@ class Window(QMainWindow):
                 IN (SELECT value FROM json_each(?)))
             ORDER BY id DESC""", (ENABLED, json.dumps(hosts))):
             self.add_search(search, self.history.count())
+        self.history.setCurrentIndex(-1)
         self.refresh_session()
         self.update_actions()
 
@@ -584,17 +785,18 @@ class Window(QMainWindow):
         query = self.query.text().strip()
         hosts = self.selected_hosts()
         allowed = not self.web_mode or urlsplit(query).hostname in hosts
-        self.visit.setEnabled(bool(hosts and allowed and query and session(ROOT).is_file() and not self.busy))
+        ready = (self.profiles.profile / "Local State").is_file()
+        self.visit.setEnabled(bool(hosts and allowed and query and ready and not self.busy))
 
     def controls(self, busy):
         self.busy = busy
         for action in self.chrome_actions.values():
             action.setEnabled(not busy)
         for widget in (self.provider, self.query, self.limit, self.history, self.choose, self.path, self.folder_format,
-                       self.sites, self.add_web, self.open_profile, self.clear,
-                       self.history_limit, self.clear_history):
+                       self.sites, self.add_web, self.profiles.widget(), self.clear,
+                       self.history_dock.widget()):
             widget.setEnabled(not busy)
-        self.profile_folder.setEnabled(session(ROOT).parent.is_dir())
+        self.update_history_load()
         self.cancel.hide()
         self.index.setEnabled(False)
         self.refresh_session()
@@ -602,6 +804,7 @@ class Window(QMainWindow):
 
     def clear_search(self):
         self.query.clear()
+        self.search = None
         self.history.setCurrentIndex(-1)
         self.grid.clear()
         self.update_actions()
@@ -612,20 +815,39 @@ class Window(QMainWindow):
         text = f"{search['query']} — {provider} — {search['created']}"
         self.history.insertItem(position, text, search["id"])
         self.history.setItemData(position, search["query"], Qt.UserRole + 1)
+        key = search["id"]
+        item = QListWidgetItem()
+        self.history_list.insertItem(position, item)
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        layout.setContentsMargins(5, 4, 5, 4)
+        label = QLabel(f"{search['query']}\n{provider.removesuffix(' Images')} · {search['created'][:16]}")
+        label.setTextFormat(Qt.PlainText)
+        label.setMinimumWidth(0)
+        label.setToolTip(text)
+        layout.addWidget(label)
+        load = button("Load", lambda: self.load_search(self.history.findData(key)))
+        delete = button("Delete", lambda: self.delete_searches({key}))
+        delete.setToolTip("Remove this entire search from history. Downloaded files are kept.")
+        layout.addLayout(row(load, delete))
+        item.setSizeHint(QSize(0, widget.sizeHint().height()))
+        self.history_list.setItemWidget(item, widget)
 
-    def restore_query(self, position):
-        self.query.setText(self.history.itemData(position, Qt.UserRole + 1))
+    def update_history_load(self):
+        self.load_history.setEnabled(not self.busy and self.history.currentIndex() >= 0)
 
     def load_search(self, position):
-        if position >= 0:
-            self.search = self.history.itemData(position)
-            self.grid.clear()
-            for image in self.db.execute("""
-                    SELECT i.* FROM images i LEFT JOIN image_origins o ON o.image_id=i.id
-                    WHERE i.search_id=? AND (o.image_id IS NULL OR o.site IN (SELECT value FROM json_each(?)))
-                    ORDER BY i.id""", (self.search, json.dumps(self.selected_hosts()))):
-                self.add_image(image)
-            self.update_actions()
+        self.tabs.setCurrentIndex(0)
+        self.history.setCurrentIndex(position)
+        self.query.setText(self.history.itemData(position, Qt.UserRole + 1))
+        self.search = self.history.itemData(position)
+        self.grid.clear()
+        for image in self.db.execute("""
+                SELECT i.* FROM images i LEFT JOIN image_origins o ON o.image_id=i.id
+                WHERE i.search_id=? AND (o.image_id IS NULL OR o.site IN (SELECT value FROM json_each(?)))
+                ORDER BY i.id""", (self.search, json.dumps(self.selected_hosts()))):
+            self.add_image(image)
+        self.update_actions()
 
     def add_image(self, image):
         pixmap = QPixmap()
@@ -671,10 +893,12 @@ class Window(QMainWindow):
         self.select.setEnabled(bool(available) and not self.busy)
         self.all_selected = selected == available and available > 0
         self.select.setText("Clear selection" if self.all_selected else "Select all")
-        self.download.setEnabled(bool(selected and not self.busy and session(ROOT).is_file()))
+        folder = self.path.text()
+        ready = (self.profiles.profile / "Local State").is_file()
+        self.download.setEnabled(bool(selected and folder and not self.busy and ready))
         self.download.setText(f"Download ({selected})" if selected else "Download")
         self.heading.setText(str(count))
-        self.folder.setEnabled(Path(self.path.text()).is_dir())
+        self.folder.setEnabled(bool(folder) and Path(folder).is_dir())
 
     def select_all(self):
         if self.all_selected:
@@ -692,7 +916,7 @@ class Window(QMainWindow):
 
     def set_folder(self, folder):
         self.settings.setValue("folder", folder)
-        self.folder.setEnabled(Path(folder).is_dir())
+        self.update_actions()
 
     def open_folder(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(self.path.text()))
@@ -710,6 +934,7 @@ class Window(QMainWindow):
             self.progress.setRange(0, self.total)
             self.progress.setValue(0)
         if self.action in ("visit", "download"):
+            job["profile"] = str(self.profiles.profile)
             sites = (self.sites.item(i, 0).text() for i in range(self.sites.rowCount()))
             job["providers"] = {site: self.provider_settings(site) for site in sites}
             self.meter = ActivityMeter(self.progress_text, self.total if self.action == "download" else None)
@@ -720,7 +945,7 @@ class Window(QMainWindow):
             self.process.start(str(Path(sys.executable).with_name("ImageGopherWorker.exe")), [])
         else:
             self.process.start(sys.executable, ["-X", "utf8", "-u", "-m", "imagegopher.worker"])
-        self.process.write((json.dumps(dict(job, root=str(ROOT))) + "\n").encode())
+        self.process.write((json.dumps(dict(job, root=str(self.root))) + "\n").encode())
 
     def stop_job(self):
         self.stopping = True
@@ -765,7 +990,8 @@ class Window(QMainWindow):
             elif kind == "provider":
                 self.settings.setValue(f"providers/{data[0]}/last_used",
                                        datetime.now(timezone.utc).isoformat(timespec="seconds"))
-                self.settings.sync()
+                if self.temporary_profile is None:
+                    self.settings.sync()
                 self.refresh_provider_usage()
                 self.status.setText(f"Searching {data[0]}…")
                 self.log(self.status.text())
@@ -781,10 +1007,8 @@ class Window(QMainWindow):
                 self.log(self.status.text())
                 self.index.setEnabled(True)
             elif kind == "search":
-                self.history.blockSignals(True)
                 self.add_search(self.db.execute("SELECT * FROM searches WHERE id=?", data).fetchone())
-                self.history.setCurrentIndex(0)
-                self.history.blockSignals(False)
+                self.history.setCurrentIndex(-1)
                 self.search = data[0]
                 self.grid.clear()
                 self.update_actions()
@@ -797,6 +1021,7 @@ class Window(QMainWindow):
                 self.status.setText(f"{self.grid.count()} images indexed")
             elif kind == "indexed":
                 if data[0] == 0:
+                    self.search = None
                     self.history.setCurrentIndex(-1)
                     self.grid.clear()
                     self.update_actions()
@@ -844,17 +1069,20 @@ class Window(QMainWindow):
         self.log(self.status.text())
 
     def closeEvent(self, event):
-        self.settings.setValue("geometry", self.saveGeometry())
-        self.settings.sync()
+        if self.temporary_profile is None:
+            self.settings.setValue("geometry", self.saveGeometry())
+            self.settings.sync()
         self.process.close()
         logger.removeHandler(self.activity_handler)
         self.db.close()
+        if self.temporary_profile is not None:
+            self.temporary_profile.cleanup()
         event.accept()
 
 
 def main():
     app = QApplication(sys.argv)
-    window = Window()
+    window = Window(no_profile="--no-profile" in sys.argv[1:])
     window.show()
     sys.exit(app.exec())
 

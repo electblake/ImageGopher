@@ -34,6 +34,7 @@ class BingTests(unittest.TestCase):
         self.tiles.side_effect = [[tile(1)], [tile(1), tile(2)]]
         visit(None, self.root, self.db, [(BING, "flowers")], "flowers", 5, self.settings)
         self.browser.assert_called_once_with(None, self.root, headless=True)
+        self.browser.return_value.new_cdp_session.assert_not_called()
         self.assertEqual([c.args[0] for c in self.page.goto.call_args_list],
                          ["https://www.bing.com/images/search?q=%22flowers%22",
                           "https://www.bing.com/images/async?first=2"])

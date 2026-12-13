@@ -76,6 +76,8 @@ class DimensionFilterTests(unittest.TestCase):
         self.width.minimum.click()
         self.height.maximum.click()
         self.window.history.addItem("test", 1)
+        self.window.history.setCurrentIndex(0)
+        self.window.load_history.click()
         self.assertEqual(self.visible(), [0])
         self.width.minimum.click()
         self.assertEqual(self.visible(), [0, 1])

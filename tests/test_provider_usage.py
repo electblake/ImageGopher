@@ -114,6 +114,35 @@ class ProviderUsageTests(unittest.TestCase):
                              w.settings.value(f"providers/{site}/last_used"))
             self.assertEqual(self.usage_item(site, reopened).text(), "0 days ago")
 
+    def test_no_profile_usage_and_reset_preserve_normal_profile(self):
+        key = "providers/kagi.com/last_used"
+        saved = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
+        self.window.settings.setValue(key, saved)
+        self.window.settings.sync()
+        isolated = Window(no_profile=True)
+        self.addCleanup(isolated.close)
+        self.assertEqual(self.usage_item("kagi.com", isolated).text(), "Never")
+        isolated.edit_provider("kagi.com")
+        page = isolated.provider_tabs["kagi.com"]
+        label = page.findChild(QLabel, "last_used")
+        with patch.object(isolated, "process") as process:
+            process.canReadLine.side_effect = [True, False]
+            process.readLine.return_value = json.dumps(["provider", "kagi.com"]).encode()
+            isolated.events()
+        self.assertTrue(isolated.settings.value(key, ""))
+        self.assertEqual(self.usage_item("kagi.com", isolated).text(), "0 days ago")
+        self.assertEqual(label.text(), "0 days ago")
+        reset, = [button for button in page.findChildren(QPushButton)
+                  if button.text() == "Reset last used date"]
+        reset.click()
+        self.assertEqual(isolated.settings.value(key, ""), "")
+        self.assertEqual(self.usage_item("kagi.com", isolated).text(), "Never")
+        self.assertEqual(label.text(), "Never")
+        reopened = Window()
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.settings.value(key), saved)
+        self.assertEqual(self.usage_item("kagi.com", reopened).text(), "3 days ago")
+
     def test_reset_button_clears_only_its_provider_and_updates_open_labels(self):
         w = self.window
         for site in ("kagi.com", "www.google.com"):
@@ -143,6 +172,7 @@ class ProviderUsageTests(unittest.TestCase):
         self.add_history()
         w = self.window
         w.provider.setCurrentIndex(w.provider.findData("kagi.com"))
+        w.load_search(w.history.findData(1))
         image = w.grid.item(0)
         image.setSelected(True)
         for update in (lambda: self.event("provider", "kagi.com"),
@@ -161,7 +191,7 @@ class ProviderUsageTests(unittest.TestCase):
         self.add_history()
         w = self.window
         with patch.object(w, "process"):
-            w.open_browser(SITES[KAGI])
+            w.open_browser(SITES[KAGI], str(w.profiles.profile))
             w.controls(False)
             w.load_search(0)
             w.grid.item(0).setSelected(True)
