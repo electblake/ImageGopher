@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-13
+
+### Added
+
+- Added a Browser Profiles dock to create, select, open, rename, and delete Chrome sessions in a shared parent folder.
+- Added a History dock with a history limit and controls to load or delete individual searches.
+- Added `--no-profile` for temporary sessions with isolated settings, search history, and Chrome data.
+
+### Changed
+
+- Left history unselected by default and added a Load button to restore a saved query and its results.
+- Minimized Chrome during automatic indexing and reused one tab across providers to avoid restoring the window.
+
+### Fixed
+
+- Fixed DuckDuckGo Images pagination by scrolling the live results page to load subsequent batches.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added
