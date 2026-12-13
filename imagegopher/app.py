@@ -2,11 +2,12 @@ import codecs
 import json
 import logging
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from platformdirs import user_config_path
-from PySide6.QtCore import QProcess, QSettings, QSignalBlocker, QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QProcess, QSettings, QSignalBlocker, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QAction, QActionGroup, QDesktopServices, QIcon, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
     QStyle, QStyledItemDelegate,
@@ -207,7 +208,7 @@ class Window(QMainWindow):
         self.image_providers()
         self.output_settings()
         self.activity_panel()
-        self.resizeDocks([self.providers_dock, self.output_dock], [260, 280], Qt.Horizontal)
+        self.resizeDocks([self.providers_dock, self.output_dock], [330, 280], Qt.Horizontal)
         self.resizeDocks([self.activity_dock], [180], Qt.Vertical)
         self.settings_page()
         self.provider_tabs = {}
@@ -233,6 +234,9 @@ class Window(QMainWindow):
         self.controls(False)
         if self.settings.contains("geometry"):
             self.restoreGeometry(self.settings.value("geometry"))
+        self.provider_usage_timer = QTimer(self)
+        self.provider_usage_timer.timeout.connect(self.refresh_provider_usage)
+        self.provider_usage_timer.start(60000)
 
     def themes(self):
         app = QApplication.instance()
@@ -386,9 +390,10 @@ class Window(QMainWindow):
         self.providers_dock = QDockWidget("Image Providers", self)
         panel = QWidget()
         layout = QVBoxLayout(panel)
-        self.sites = QTableWidget(0, 1)
-        self.sites.setHorizontalHeaderLabels(["Site"])
+        self.sites = QTableWidget(0, 2)
+        self.sites.setHorizontalHeaderLabels(["Site", "Last used"])
         self.sites.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.sites.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.sites.verticalHeader().hide()
         self.sites.setSelectionBehavior(QTableWidget.SelectRows)
         self.sites.setSelectionMode(QTableWidget.SingleSelection)
@@ -413,15 +418,42 @@ class Window(QMainWindow):
     def provider_menu(self, point):
         item = self.sites.itemAt(point)
         if item is not None:
+            site = self.sites.item(item.row(), 0).text()
             menu = QMenu()
             edit = menu.addAction("Edit provider")
-            menu.addAction(self.chrome_actions[item.text()])
+            menu.addAction(self.chrome_actions[site])
             if menu.exec(self.sites.viewport().mapToGlobal(point)) == edit:
-                self.edit_provider(item.text())
+                self.edit_provider(site)
 
     def provider_settings(self, site):
         return {key: self.settings.value(f"providers/{site}/{key}", initial, type=int)
                 for key, (_, _, initial) in PROVIDER_FIELDS.items()}
+
+    def provider_last_used(self, site):
+        value = self.settings.value(f"providers/{site}/last_used", "")
+        if not value:
+            return "Never", ""
+        used = datetime.fromisoformat(value).astimezone()
+        days = max(0, (datetime.now().astimezone().date() - used.date()).days)
+        return f"{days} day{'s' if days != 1 else ''} ago", used.strftime("%Y-%m-%d %H:%M:%S %Z")
+
+    def refresh_provider_usage(self):
+        with QSignalBlocker(self.sites):
+            for i in range(self.sites.rowCount()):
+                site = self.sites.item(i, 0).text()
+                text, timestamp = self.provider_last_used(site)
+                item = self.sites.item(i, 1)
+                item.setText(text)
+                item.setToolTip(timestamp)
+                if site in self.provider_tabs:
+                    label = self.provider_tabs[site].findChild(QLabel, "last_used")
+                    label.setText(text)
+                    label.setToolTip(timestamp)
+
+    def reset_provider_usage(self, site):
+        self.settings.remove(f"providers/{site}/last_used")
+        self.settings.sync()
+        self.refresh_provider_usage()
 
     def edit_provider(self, site):
         if site not in self.provider_tabs:
@@ -432,6 +464,12 @@ class Window(QMainWindow):
             chrome = QToolButton()
             chrome.setDefaultAction(self.chrome_actions[site])
             form.addRow("Session", chrome)
+            text, timestamp = self.provider_last_used(site)
+            last_used = QLabel(text)
+            last_used.setObjectName("last_used")
+            last_used.setToolTip(timestamp)
+            reset = button("Reset last used date", lambda: self.reset_provider_usage(site))
+            form.addRow("Last used", row(last_used, reset))
             for key, value in self.provider_settings(site).items():
                 label, minimum, _ = PROVIDER_FIELDS[key]
                 field = QSpinBox()
@@ -480,9 +518,15 @@ class Window(QMainWindow):
         checked = self.settings.value("enabled/" + site, False, type=bool)
         host.setCheckState(Qt.Checked if checked else Qt.Unchecked)
         self.sites.setItem(i, 0, host)
+        text, timestamp = self.provider_last_used(site)
+        last_used = QTableWidgetItem(text)
+        last_used.setToolTip(timestamp)
+        self.sites.setItem(i, 1, last_used)
         self.sites.setCurrentCell(i, 0)
 
     def toggle_site(self, item):
+        if item.column() != 0:
+            return
         self.settings.setValue("enabled/" + item.text(), item.checkState() == Qt.Checked)
         self.refresh_providers()
 
@@ -719,6 +763,10 @@ class Window(QMainWindow):
             if kind == "log":
                 self.log(data[0])
             elif kind == "provider":
+                self.settings.setValue(f"providers/{data[0]}/last_used",
+                                       datetime.now(timezone.utc).isoformat(timespec="seconds"))
+                self.settings.sync()
+                self.refresh_provider_usage()
                 self.status.setText(f"Searching {data[0]}…")
                 self.log(self.status.text())
             elif kind == "directory":
