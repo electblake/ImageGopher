@@ -149,6 +149,47 @@ class MemorySettings:
         self.values[key] = value
 
 
+class ProfileName(QLineEdit):
+    renamed = Signal(str)
+
+    def __init__(self, name):
+        super().__init__(name)
+        self.setReadOnly(True)
+        self.setFrame(False)
+        self.setToolTip(name)
+        self.setCursorPosition(0)
+        self.returnPressed.connect(self.clearFocus)
+
+    def mouseDoubleClickEvent(self, event):
+        if self.isReadOnly() and event.button() == Qt.LeftButton:
+            self.original = self.text()
+            self.setReadOnly(False)
+            self.setFrame(True)
+            self.setFocus()
+            self.selectAll()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def keyPressEvent(self, event):
+        if not self.isReadOnly() and event.key() == Qt.Key_Escape:
+            self.setText(self.original)
+            self.clearFocus()
+            return
+        super().keyPressEvent(event)
+
+    def focusOutEvent(self, event):
+        if not self.isReadOnly():
+            name = self.text().strip()
+            if name and name != self.original:
+                self.renamed.emit(name)
+                self.setToolTip(name)
+            self.setText(name if name else self.original)
+            self.setCursorPosition(0)
+            self.setFrame(False)
+            self.setReadOnly(True)
+        super().focusOutEvent(event)
+
+
 class BrowserProfiles(QDockWidget):
     changed = Signal()
     open_requested = Signal(str)
@@ -215,7 +256,12 @@ class BrowserProfiles(QDockWidget):
         if accepted and name.strip():
             self.populate(self.create_session(name.strip()))
 
-    def delete_session(self, folder, name):
+    def rename_session(self, folder, name):
+        (folder / "imagegopher.txt").write_text(name, encoding="utf-8")
+        self.active.setItemText(self.active.findData(folder.name), name)
+
+    def delete_session(self, folder):
+        name = self.active.itemText(self.active.findData(folder.name))
         answer = QMessageBox.question(
             self, "Delete session", f'Permanently delete “{name}” and its Chrome data?\n\n{folder}',
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
@@ -230,7 +276,8 @@ class BrowserProfiles(QDockWidget):
             for host, name in (("www.google.com", "Default"), ("kagi.com", "Kagi")):
                 folder = self.base / host.encode().hex()
                 if folder.is_dir():
-                    profiles[folder.name] = name
+                    marker = folder / "imagegopher.txt"
+                    profiles[folder.name] = marker.read_text(encoding="utf-8") if marker.is_file() else name
         for marker in sorted(self.base.glob("session-*/imagegopher.txt")):
             profiles[marker.parent.name] = marker.read_text(encoding="utf-8")
         if not profiles:
@@ -242,13 +289,11 @@ class BrowserProfiles(QDockWidget):
                 self.active.addItem(name, key)
                 folder = self.base / key
                 widget = QWidget()
-                label = QLabel(name)
-                label.setTextFormat(Qt.PlainText)
-                label.setMinimumWidth(0)
-                label.setToolTip(name)
+                label = ProfileName(name)
+                label.renamed.connect(lambda text, p=folder: self.rename_session(p, text))
                 buttons = row(label,
                               button("Open", lambda checked, p=folder: self.open_requested.emit(str(p))),
-                              button("Delete", lambda checked, p=folder, n=name: self.delete_session(p, n)))
+                              button("Delete", lambda checked, p=folder: self.delete_session(p)))
                 buttons.setContentsMargins(4, 2, 4, 2)
                 buttons.setStretch(0, 1)
                 widget.setLayout(buttons)

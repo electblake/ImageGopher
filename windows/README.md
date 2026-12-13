@@ -19,5 +19,6 @@ Start menu shortcut, and registers an uninstaller. Python is included. Google
 Chrome must be installed at `%ProgramFiles%\Google\Chrome\Application\chrome.exe`.
 In **View → Browser Profiles**, click **Open** beside a session, sign in if needed, and close Chrome before searching.
 **Active profile** selects the session for searches, downloads, and provider shortcuts.
+Double-click a session name to rename it. Press Enter to save or Escape to cancel.
 **Add session** creates and selects a separate Chrome profile. The profiles folder is the parent
 of all sessions. Changing it switches folders without moving Chrome data or search history.

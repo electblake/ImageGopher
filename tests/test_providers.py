@@ -5,9 +5,10 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton, QSpinBox, QTabBar, QToolButton
 
-from imagegopher.app import Window
+from imagegopher.app import ProfileName, Window
 from imagegopher.library import BING, ENABLED, GOOGLE, KAGI, SITES, YANDEX, library
 from imagegopher.worker import PROVIDERS, download, google_results, open_browser, paced_results, visit
 
@@ -59,6 +60,39 @@ class ProviderTests(unittest.TestCase):
         dock.apply_folder()
         self.assertEqual(dock.profile.parent, self.root / "new base")
         self.assertTrue((existing / "Local State").exists())
+
+    def test_double_click_renames_profiles_without_changing_session_paths(self):
+        self.enterContext(patch("imagegopher.app.ROOT", self.root))
+        self.enterContext(patch("imagegopher.app.user_config_path", return_value=self.root))
+        existing = self.root / "profiles" / b"www.google.com".hex()
+        existing.mkdir(parents=True)
+        window = Window()
+        self.addCleanup(window.close)
+        dock = window.profiles
+        with patch("imagegopher.app.QInputDialog.getText", return_value=("Other", True)):
+            dock.add_session()
+        active = dock.profile
+        window.show()
+        self.app.processEvents()
+        for i, name in enumerate(("Personal", "Work")):
+            field = dock.sessions.itemWidget(dock.sessions.item(i)).findChild(ProfileName)
+            QTest.mouseDClick(field, Qt.LeftButton)
+            QTest.keyClicks(field, name)
+            QTest.keyClick(field, Qt.Key_Return)
+            self.assertTrue(field.isReadOnly())
+            self.assertEqual(field.text(), name)
+            self.assertEqual(dock.active.itemText(i), name)
+            self.assertEqual(dock.profile, active)
+        QTest.mouseDClick(field, Qt.LeftButton)
+        QTest.keyClicks(field, "Cancel")
+        QTest.keyClick(field, Qt.Key_Escape)
+        self.assertEqual(field.text(), "Work")
+        window.close()
+        reopened = Window()
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.profiles.active.itemText(0), "Personal")
+        self.assertEqual(reopened.profiles.active.currentText(), "Work")
+        self.assertEqual(reopened.profiles.profile, active)
 
     def test_provider_menu_and_tab_open_profile_at_provider_homepage(self):
         self.enterContext(patch("imagegopher.app.ROOT", self.root))
