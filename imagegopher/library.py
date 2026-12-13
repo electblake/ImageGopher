@@ -58,4 +58,11 @@ def library(root: Path):
             UNIQUE(search_id, url)
         );
     """)
+    if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+        db.executescript("""
+            BEGIN;
+            ALTER TABLE images ADD COLUMN linked INTEGER;
+            PRAGMA user_version = 1;
+            COMMIT;
+        """)
     return db

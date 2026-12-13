@@ -5,13 +5,14 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from platformdirs import user_config_path
-from PySide6.QtCore import QProcess, QSettings, QSize, Qt, QUrl
-from PySide6.QtGui import QActionGroup, QDesktopServices, QIcon, QPixmap, QTextCursor
+from PySide6.QtCore import QProcess, QSettings, QSignalBlocker, QSize, Qt, QUrl
+from PySide6.QtGui import QColor, QPainter, QPen, QActionGroup, QDesktopServices, QIcon, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
+    QStyle, QStyledItemDelegate,
     QMainWindow, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QInputDialog, QGroupBox,
     QApplication, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QSpinBox, QSplitter,
-    QVBoxLayout, QWidget,
+    QCheckBox, QVBoxLayout, QWidget,
 )
 
 import qt_themes
@@ -30,6 +31,30 @@ def button(text, slot):
     widget = QPushButton(text)
     widget.clicked.connect(slot)
     return widget
+
+
+class ThumbnailDelegate(QStyledItemDelegate):
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        if option.state & QStyle.State_Selected:
+            painter.save()
+            painter.setRenderHint(QPainter.Antialiasing)
+            blue = QColor("#0054b4")
+            border = option.rect.adjusted(2, 2, -2, -2)
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(Qt.white, 4))
+            painter.drawRoundedRect(border, 5, 5)
+            painter.setPen(QPen(blue, 2))
+            painter.drawRoundedRect(border, 5, 5)
+
+            painter.translate(border.topRight())
+            painter.setBrush(blue)
+            painter.setPen(QPen(Qt.white, 2))
+            painter.drawEllipse(-25, 3, 22, 22)
+            painter.setPen(QPen(Qt.white, 3, Qt.SolidLine, Qt.RoundCap))
+            painter.drawLine(-20, 14, -16, 18)
+            painter.drawLine(-16, 18, -8, 10)
+            painter.restore()
 
 
 class Window(QMainWindow):
@@ -70,9 +95,13 @@ class Window(QMainWindow):
         self.select = button("Select all", self.select_all)
         self.download = button("Download", self.start_download)
         history = row(QLabel("History"), self.history, self.heading, self.select, self.download)
+        self.only_links = QCheckBox("Only links")
+        self.only_links.toggled.connect(self.filter_images)
+        history.insertWidget(3, self.only_links)
         history.setStretch(1, 1)
         body.addLayout(history)
         self.grid = QListWidget()
+        self.grid.setItemDelegate(ThumbnailDelegate(self.grid))
         self.grid.setViewMode(QListWidget.IconMode)
         self.grid.setResizeMode(QListWidget.Adjust)
         self.grid.setMovement(QListWidget.Static)
@@ -288,6 +317,7 @@ class Window(QMainWindow):
         if not self.web_mode:
             self.search_text = self.query.text()
         self.web_mode = len(hosts) == 1 and self.enabled[hosts[0]][0] == WEB
+        self.only_links.setVisible(self.web_mode)
         self.query.setPlaceholderText("URL" if self.web_mode else "Query")
         self.query.setText(self.enabled[hosts[0]][1] if self.web_mode else self.search_text)
         self.visit.setText("Open" if self.web_mode else "Search")
@@ -350,9 +380,23 @@ class Window(QMainWindow):
         item.setData(Qt.UserRole, image["id"])
         item.setData(Qt.UserRole + 1, image["source"])
         item.setToolTip(f"{image['title']}\n{image['url']}")
+        item.setData(Qt.UserRole + 3, self.web_mode and image["linked"])
         self.grid.addItem(item)
+        self.filter_image(item)
         if image["saved"]:
             self.mark_saved(item, image["saved"])
+
+    def filter_image(self, item):
+        visible = not (self.web_mode and self.only_links.isChecked()) or bool(item.data(Qt.UserRole + 3))
+        if not visible:
+            item.setSelected(False)
+        item.setHidden(not visible)
+
+    def filter_images(self):
+        with QSignalBlocker(self.grid):
+            for index in range(self.grid.count()):
+                self.filter_image(self.grid.item(index))
+        self.update_actions()
 
     def mark_saved(self, item, path):
         item.setText("✓  " + item.text())
@@ -363,7 +407,8 @@ class Window(QMainWindow):
     def update_actions(self):
         count = self.grid.count()
         selected = len(self.grid.selectedItems())
-        available = sum(bool(self.grid.item(i).flags() & Qt.ItemIsSelectable) for i in range(count))
+        available = sum(not item.isHidden() and bool(item.flags() & Qt.ItemIsSelectable)
+                        for item in map(self.grid.item, range(count)))
         self.select.setEnabled(bool(available) and not self.busy)
         self.all_selected = selected == available and available > 0
         self.select.setText("Clear selection" if self.all_selected else "Select all")

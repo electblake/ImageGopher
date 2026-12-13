@@ -45,7 +45,8 @@ def kagi_results(page, seen):
 class WebPage:
     selector = "img:visible"
     metadata = """img => [img.currentSrc, location.href, img.alt,
-                           img.naturalWidth, img.naturalHeight]"""
+                           img.naturalWidth, img.naturalHeight,
+                           img.closest('a[href]') !== null]"""
 
     @staticmethod
     def preview(item):
@@ -153,7 +154,12 @@ def index(db, page, provider, site, limit, responses, seen, collection, search):
         FLICKR: lambda: flickr_results(page),
         DUCK: lambda: duck_results(page, responses),
     }[provider]()
-    for (url, source, title, width, height), thumbnail in results:
+    for metadata, thumbnail in results:
+        if provider == WEB:
+            url, source, title, width, height, linked = metadata
+        else:
+            url, source, title, width, height = metadata
+            linked = None
         if url in seen or not url.startswith(("https://", "http://")):
             continue
         if search is None:
@@ -162,9 +168,9 @@ def index(db, page, provider, site, limit, responses, seen, collection, search):
             db.commit()
             emit("search", search)
         row = db.execute("""INSERT INTO images
-            (search_id,url,source,title,width,height,preview)
-            VALUES(?,?,?,?,?,?,?)""",
-            (search, url, source, title, width, height, thumbnail)).lastrowid
+            (search_id,url,source,title,width,height,preview,linked)
+            VALUES(?,?,?,?,?,?,?,?)""",
+            (search, url, source, title, width, height, thumbnail, linked)).lastrowid
         if collection[0] == ENABLED:
             db.execute("INSERT INTO image_origins VALUES(?,?,?)", (row, provider, site))
         db.commit()
