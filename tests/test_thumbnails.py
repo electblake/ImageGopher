@@ -45,6 +45,8 @@ class ThumbnailTests(unittest.TestCase):
             VALUES (1, ?, 'https://example.org/', 500, 500, X'', ?)""",
             [(f"https://example.org/{i}", flag) for i, flag in enumerate(linked)])
         self.window.history.addItem("example", 1)
+        self.window.history.setCurrentIndex(0)
+        self.window.load_history.click()
         self.grid.selectAll()
         self.window.only_links.click()
         self.assertEqual(self.grid.selectedItems(), [self.grid.item(1)])

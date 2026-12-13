@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 
 from imagegopher.app import Window
 from imagegopher.library import ENABLED, library
@@ -31,6 +31,54 @@ class HistoryTests(unittest.TestCase):
         self.window = Window()
         self.addCleanup(self.window.close)
         self.window.sites.item(0, 0).setCheckState(Qt.Checked)
+
+    def row_buttons(self, index):
+        rows = self.window.history_list
+        return rows.itemWidget(rows.item(index)).findChildren(QPushButton)
+
+    def test_history_selection_waits_for_load(self):
+        window = self.window
+        self.assertEqual(window.history.currentIndex(), -1)
+        self.assertEqual(window.history.placeholderText(), "Select from History")
+        self.assertFalse(window.load_history.isEnabled())
+        self.assertEqual(window.grid.count(), 0)
+        window.query.setText("draft")
+        window.history.setCurrentIndex(1)
+        window.history.activated.emit(1)
+        self.assertEqual(window.query.text(), "draft")
+        self.assertEqual(window.grid.count(), 0)
+        window.load_history.click()
+        self.assertEqual(window.query.text(), "20")
+        self.assertEqual(window.grid.item(0).data(Qt.UserRole), 20)
+        window.history.setCurrentIndex(0)
+        self.assertEqual(window.search, 20)
+        self.assertEqual(window.query.text(), "20")
+        window.provider.setCurrentIndex(1)
+        self.assertEqual(window.history.currentIndex(), -1)
+        self.assertEqual(window.grid.count(), 0)
+
+    def test_dock_load_and_delete_track_loaded_and_pending_searches(self):
+        window = self.window
+        self.assertEqual(window.history_list.count(), 20)
+        window.tabs.setCurrentIndex(1)
+        self.row_buttons(1)[0].click()
+        self.assertEqual(window.tabs.currentIndex(), 0)
+        self.assertEqual(window.history.currentData(), 20)
+        self.assertEqual(window.query.text(), "20")
+        window.history.setCurrentIndex(0)
+        self.row_buttons(0)[1].click()
+        self.assertEqual(window.history.currentIndex(), -1)
+        self.assertEqual(window.grid.item(0).data(Qt.UserRole), 20)
+        window.history.setCurrentIndex(1)
+        self.row_buttons(0)[1].click()
+        self.assertEqual(window.history.currentData(), 19)
+        self.assertEqual(window.grid.count(), 0)
+        self.assertEqual(window.history_list.count(), 18)
+        self.assertEqual(window.history.count(), 18)
+        for table in ("searches", "images", "image_origins"):
+            self.assertEqual(window.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 18)
+        self.row_buttons(0)[0].click()
+        self.assertEqual(window.search, 19)
 
     def test_no_profile_isolates_settings_history_and_browser(self):
         self.window.history_limit.setValue(2)
@@ -61,9 +109,12 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(window.history_limit.value(), 20)
         self.assertEqual(window.history.count(), 20)
         window.history.setCurrentIndex(19)
+        window.load_history.click()
         window.history_limit.setValue(2)
         self.assertEqual([window.history.itemData(i) for i in range(window.history.count())], [21, 20])
-        self.assertEqual(window.grid.item(0).data(Qt.UserRole), window.history.currentData())
+        self.assertEqual(window.history.currentIndex(), -1)
+        self.assertEqual(window.grid.count(), 0)
+        self.assertEqual(window.history_list.count(), 2)
         window.settings.sync()
         reopened = Window()
         self.addCleanup(reopened.close)
@@ -78,6 +129,8 @@ class HistoryTests(unittest.TestCase):
         window.controls(True)
         self.assertFalse(window.clear_history.isEnabled())
         self.assertFalse(window.history_limit.isEnabled())
+        self.assertFalse(self.row_buttons(0)[0].isEnabled())
+        self.assertFalse(self.row_buttons(0)[1].isEnabled())
         search = window.db.execute("""
             INSERT INTO searches(query, provider, site) VALUES('new', 'Kagi Images', 'kagi.com')
             RETURNING *""").fetchone()
@@ -85,10 +138,11 @@ class HistoryTests(unittest.TestCase):
                           (search["id"], "https://example.org/new"))
         window.db.commit()
         window.add_search(search)
-        window.history.setCurrentIndex(0)
+        window.history.setCurrentIndex(-1)
         window.finished(0)
         self.assertEqual(window.history.count(), 20)
-        self.assertEqual(window.history.currentData(), search["id"])
+        self.assertEqual(window.history.currentIndex(), -1)
+        self.assertEqual(window.history.itemData(0), search["id"])
         self.assertEqual(window.history.itemData(19), 3)
         self.assertTrue(window.clear_history.isEnabled())
 
@@ -96,6 +150,7 @@ class HistoryTests(unittest.TestCase):
         window = self.window
         window.clear_history.click()
         self.assertEqual(window.history.count(), 0)
+        self.assertEqual(window.history_list.count(), 0)
         self.assertEqual(window.grid.count(), 0)
         for table in ("searches", "images", "image_origins"):
             self.assertEqual(window.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
