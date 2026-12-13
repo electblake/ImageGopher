@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added **Help → Check for updates...** to check GitHub, download a newer Windows installer, and launch it after ImageGopher exits.
+- Added a **Last used** column to Image Providers and a control to reset each provider's date.
+- Added a Windows desktop shortcut and the ImageGopher mascot to the app window, taskbar, shortcuts, and installer.
+
+### Changed
+
+- Made history entries fit on one row with Load and Delete icons and tooltips for truncated text.
+- Made Monokai the default theme for users without a saved theme.
+
 ## [0.3.0] - 2026-12-13
 
 ### Added

@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
 from imagegopher.app import Window
 from imagegopher.library import ENABLED, library
@@ -35,6 +35,24 @@ class HistoryTests(unittest.TestCase):
     def row_buttons(self, index):
         rows = self.window.history_list
         return rows.itemWidget(rows.item(index)).findChildren(QPushButton)
+
+    def test_history_entry_stays_on_one_line_at_minimum_width(self):
+        query = "long search " * 20
+        self.window.add_search(dict(id=22, query=query, provider="Kagi Images", created="2026-12-13 17:20"))
+        rows = self.window.history_list
+        self.window.setAttribute(Qt.WA_DontShowOnScreen)
+        self.window.history_dock.setFixedWidth(self.window.history_dock.minimumSizeHint().width())
+        self.window.show()
+        self.app.processEvents()
+        entry = rows.itemWidget(rows.item(0))
+        labels = entry.findChildren(QLabel)
+        self.assertIn(query, labels[0].toolTip())
+        self.assertLess(len(labels[0].text()), len(query))
+        cells = labels + self.row_buttons(0)
+        for left, right in zip(cells, cells[1:]):
+            self.assertLess(left.geometry().right(), right.x())
+            self.assertAlmostEqual(left.geometry().center().y(), right.geometry().center().y(), delta=1)
+        self.assertLess(cells[-1].geometry().right(), rows.viewport().width())
 
     def test_history_selection_waits_for_load(self):
         window = self.window

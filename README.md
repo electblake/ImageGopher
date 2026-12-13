@@ -1,3 +1,5 @@
+<img src="assets/ImageGopher-stacked.png" alt="ImageGopher logo" width="600" style="max-width: 100%; height: auto;">
+
 # ImageGopher
 
 Search multiple image providers, filter results by size, and download selected images in batches.

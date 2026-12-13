@@ -3,16 +3,17 @@ import json
 import logging
 import shutil
 import sys
+from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 from platformdirs import user_config_path
-from PySide6.QtCore import QProcess, QSettings, QSignalBlocker, QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QProcess, QSettings, QSignalBlocker, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QAction, QActionGroup, QDesktopServices, QIcon, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
-    QStyle, QStyledItemDelegate,
+    QSizePolicy, QStyle, QStyledItemDelegate,
     QMainWindow, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QInputDialog, QGroupBox,
     QApplication, QComboBox, QDockWidget, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox,
@@ -24,6 +25,7 @@ from superqt import QRangeSlider
 from tqdm import tqdm
 
 from .library import AUTOMATIC, ENABLED, ROOT, SITES, WEB, library
+from .updates import UpdateDialog
 
 PROVIDER_FIELDS = {
     "timeout": ("Timeout", 1, 120000),
@@ -43,6 +45,19 @@ def button(text, slot):
     widget = QPushButton(text)
     widget.clicked.connect(slot)
     return widget
+
+
+class HistoryLabel(QLabel):
+    def __init__(self, value, details):
+        super().__init__()
+        self.value = " ".join(value.splitlines())
+        self.setTextFormat(Qt.PlainText)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setToolTip(details)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.setText(self.fontMetrics().elidedText(self.value, Qt.ElideRight, self.width()))
 
 
 class DimensionFilter(QWidget):
@@ -327,6 +342,8 @@ class Window(QMainWindow):
         self.setWindowTitle("ImageGopher")
         self.resize(1350, 960)
         self.view_menu = self.menuBar().addMenu("&View")
+        self.updates = UpdateDialog(self)
+        self.menuBar().addMenu("&Help").addAction("Check for updates...", self.updates.open)
         self.themes()
         self.tabs = QTabWidget()
         search = QWidget()
@@ -431,7 +448,7 @@ class Window(QMainWindow):
             app.setProperty("systemPalette", app.palette())
         menu = self.view_menu.addMenu("&Theme")
         self.theme_group = QActionGroup(self)
-        current = self.settings.value("theme", "system")
+        current = self.settings.value("theme", "monokai")
         for name in ["system", *sorted(qt_themes.get_themes())]:
             action = menu.addAction(name.replace("_", " ").title().replace("Github", "GitHub"))
             action.setData(name)
@@ -518,6 +535,9 @@ class Window(QMainWindow):
         self.clear_history = button("Clear history", lambda: self.trim_history(0))
         layout.addLayout(row(QLabel("History limit"), self.history_limit))
         self.history_list = QListWidget()
+        self.history_list.setAlternatingRowColors(True)
+        self.history_list.setResizeMode(QListWidget.Adjust)
+        self.history_list.setMinimumWidth(self.history_list.fontMetrics().horizontalAdvance("0" * 40))
         self.history_list.setSelectionMode(QListWidget.NoSelection)
         self.history_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         layout.addWidget(self.history_list)
@@ -577,12 +597,14 @@ class Window(QMainWindow):
 
     def image_providers(self):
         self.chrome_actions = {}
+        self.last_used_cells = {}
         self.providers_dock = QDockWidget("Image Providers", self)
         panel = QWidget()
         layout = QVBoxLayout(panel)
-        self.sites = QTableWidget(0, 1)
-        self.sites.setHorizontalHeaderLabels(["Site"])
+        self.sites = QTableWidget(0, 2)
+        self.sites.setHorizontalHeaderLabels(["Site", "Last used"])
         self.sites.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.sites.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.sites.verticalHeader().hide()
         self.sites.setSelectionBehavior(QTableWidget.SelectRows)
         self.sites.setSelectionMode(QTableWidget.SingleSelection)
@@ -603,15 +625,35 @@ class Window(QMainWindow):
             self.add_site(WEB, record["query"])
         self.sites.setCurrentCell(0, 0)
         self.sites.itemChanged.connect(self.toggle_site)
+        self.usage_timer = QTimer(self)
+        self.usage_timer.timeout.connect(self.refresh_last_used)
+        self.usage_timer.start(60000)
+
+    def refresh_last_used(self):
+        for site in self.last_used_cells:
+            self.update_last_used_cell(site)
+
+    def update_last_used_cell(self, site):
+        used = self.settings.value(f"providers/{site}/last_used", "")
+        text = "Never"
+        if used:
+            days = (date.today() - date.fromisoformat(used)).days
+            text = "1 day ago" if days == 1 else f"{days} days ago"
+        self.last_used_cells[site].setText(text)
+
+    def set_last_used(self, site, used):
+        self.settings.setValue(f"providers/{site}/last_used", used)
+        self.update_last_used_cell(site)
 
     def provider_menu(self, point):
         item = self.sites.itemAt(point)
         if item is not None:
+            site = self.sites.item(item.row(), 0).text()
             menu = QMenu()
             edit = menu.addAction("Edit provider")
-            menu.addAction(self.chrome_actions[item.text()])
+            menu.addAction(self.chrome_actions[site])
             if menu.exec(self.sites.viewport().mapToGlobal(point)) == edit:
-                self.edit_provider(item.text())
+                self.edit_provider(site)
 
     def provider_settings(self, site):
         return {key: self.settings.value(f"providers/{site}/{key}", initial, type=int)
@@ -637,6 +679,7 @@ class Window(QMainWindow):
                 field.valueChanged.connect(
                     lambda number, path=f"providers/{site}/{key}": self.settings.setValue(path, number))
                 form.addRow(label, field)
+            form.addRow(button("Reset last used date", lambda: self.set_last_used(site, "")))
             layout.addWidget(group)
             layout.addWidget(QLabel("Changes are saved automatically and apply to the next search or download."))
             layout.addStretch()
@@ -674,9 +717,14 @@ class Window(QMainWindow):
         checked = self.settings.value("enabled/" + site, False, type=bool)
         host.setCheckState(Qt.Checked if checked else Qt.Unchecked)
         self.sites.setItem(i, 0, host)
+        self.last_used_cells[site] = QTableWidgetItem()
+        self.sites.setItem(i, 1, self.last_used_cells[site])
+        self.update_last_used_cell(site)
         self.sites.setCurrentCell(i, 0)
 
     def toggle_site(self, item):
+        if item.column() != 0:
+            return
         self.settings.setValue("enabled/" + item.text(), item.checkState() == Qt.Checked)
         self.refresh_providers()
 
@@ -771,17 +819,23 @@ class Window(QMainWindow):
         item = QListWidgetItem()
         self.history_list.insertItem(position, item)
         widget = QWidget()
-        layout = QVBoxLayout(widget)
-        layout.setContentsMargins(5, 4, 5, 4)
-        label = QLabel(f"{search['query']}\n{provider.removesuffix(' Images')} · {search['created'][:16]}")
-        label.setTextFormat(Qt.PlainText)
-        label.setMinimumWidth(0)
-        label.setToolTip(text)
-        layout.addWidget(label)
-        load = button("Load", lambda: self.load_search(self.history.findData(key)))
-        delete = button("Delete", lambda: self.delete_searches({key}))
-        delete.setToolTip("Remove this entire search from history. Downloaded files are kept.")
-        layout.addLayout(row(load, delete))
+        layout = QHBoxLayout(widget)
+        layout.setContentsMargins(6, 2, 4, 2)
+        layout.setSpacing(4)
+        layout.addWidget(HistoryLabel(search["query"], text), 2)
+        layout.addWidget(HistoryLabel(provider.removesuffix(" Images"), text), 1)
+        layout.addWidget(QLabel(search["created"][:16]))
+        load = button("", lambda: self.load_search(self.history.findData(key)))
+        load.setIcon(self.style().standardIcon(QStyle.SP_DialogOpenButton))
+        load.setAccessibleName("Load")
+        load.setToolTip("Load search")
+        delete = button("", lambda: self.delete_searches({key}))
+        delete.setIcon(self.style().standardIcon(QStyle.SP_TrashIcon))
+        delete.setAccessibleName("Delete")
+        delete.setToolTip("Delete search from history. Downloaded files are kept.")
+        for action in (load, delete):
+            action.setFixedWidth(action.sizeHint().height())
+            layout.addWidget(action)
         item.setSizeHint(QSize(0, widget.sizeHint().height()))
         self.history_list.setItemWidget(item, widget)
 
@@ -940,6 +994,7 @@ class Window(QMainWindow):
             if kind == "log":
                 self.log(data[0])
             elif kind == "provider":
+                self.set_last_used(data[0], date.today().isoformat())
                 self.status.setText(f"Searching {data[0]}…")
                 self.log(self.status.text())
             elif kind == "directory":
@@ -1028,7 +1083,11 @@ class Window(QMainWindow):
 
 
 def main():
+    if sys.platform == "win32":
+        from ctypes import windll
+        windll.shell32.SetCurrentProcessExplicitAppUserModelID("ImageGopher")
     app = QApplication(sys.argv)
+    app.setWindowIcon(QIcon(str(Path(__file__).resolve().parents[1] / "assets/ImageGopher-mascot.ico")))
     window = Window(no_profile="--no-profile" in sys.argv[1:])
     window.show()
     sys.exit(app.exec())

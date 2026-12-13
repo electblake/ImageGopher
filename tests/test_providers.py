@@ -1,5 +1,6 @@
 import json
 import unittest
+from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -93,6 +94,33 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(reopened.profiles.active.itemText(0), "Personal")
         self.assertEqual(reopened.profiles.active.currentText(), "Work")
         self.assertEqual(reopened.profiles.profile, active)
+
+    def test_search_dates_persist_age_and_reset_independently(self):
+        self.enterContext(patch("imagegopher.app.ROOT", self.root))
+        self.enterContext(patch("imagegopher.app.user_config_path", return_value=self.root))
+        window = Window()
+        site = window.sites.item(0, 0).text()
+        other = window.sites.item(1, 0).text()
+        self.assertEqual(window.sites.item(0, 1).text(), "Never")
+        with patch.object(window, "process") as process:
+            process.canReadLine.side_effect = [True, True, False]
+            process.readLine.side_effect = [json.dumps(["provider", host]).encode() for host in (site, other)]
+            window.events()
+        self.assertEqual(window.sites.item(0, 1).text(), "0 days ago")
+        window.close()
+        with patch("imagegopher.app.date", wraps=date) as calendar:
+            calendar.today.return_value = date.today() + timedelta(days=1)
+            reopened = Window()
+            self.addCleanup(reopened.close)
+            self.assertEqual(reopened.sites.item(0, 1).text(), "1 day ago")
+            calendar.today.return_value += timedelta(days=1)
+            reopened.refresh_last_used()
+            reopened.edit_provider(site)
+            reset, = [b for b in reopened.tabs.currentWidget().findChildren(QPushButton)
+                      if b.text() == "Reset last used date"]
+            reset.click()
+            self.assertEqual(reopened.sites.item(0, 1).text(), "Never")
+            self.assertEqual(reopened.sites.item(1, 1).text(), "2 days ago")
 
     def test_provider_menu_and_tab_open_profile_at_provider_homepage(self):
         self.enterContext(patch("imagegopher.app.ROOT", self.root))
