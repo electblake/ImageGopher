@@ -3,6 +3,7 @@ import json
 import logging
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from platformdirs import user_config_path
@@ -134,17 +135,35 @@ class ThumbnailDelegate(QStyledItemDelegate):
             painter.restore()
 
 
+class MemorySettings:
+    def __init__(self):
+        self.values = {}
+
+    def value(self, key, default, type=None):
+        value = self.values.get(key, default)
+        return type(value) if type else value
+
+    def setValue(self, key, value):
+        self.values[key] = value
+
+
 class Window(QMainWindow):
     activity_message = Signal(str)
     ALL_PROVIDERS = "All"
 
-    def __init__(self):
+    def __init__(self, *, no_profile=False):
         super().__init__()
-        self.db = library(ROOT)
-        config = user_config_path("ImageGopher", appauthor=False, ensure_exists=True)
-        self.settings = QSettings(str(config / "settings.ini"), QSettings.IniFormat)
+        self.temporary_profile = TemporaryDirectory(prefix="ImageGopher-") if no_profile else None
+        if no_profile:
+            self.root = Path(self.temporary_profile.name)
+            self.settings = MemorySettings()
+        else:
+            self.root = ROOT
+            config = user_config_path("ImageGopher", appauthor=False, ensure_exists=True)
+            self.settings = QSettings(str(config / "settings.ini"), QSettings.IniFormat)
+        self.db = library(self.root)
         self.setWindowTitle("ImageGopher")
-        self.resize(1500, 640)
+        self.resize(1350, 960)
         self.view_menu = self.menuBar().addMenu("&View")
         self.themes()
         self.tabs = QTabWidget()
@@ -155,7 +174,7 @@ class Window(QMainWindow):
         self.provider.addItem(self.ALL_PROVIDERS, "")
         self.enabled = {}
         self.web_mode = False
-        self.query = QLineEdit("Torri Higginson")
+        self.query = QLineEdit()
         self.query.setClearButtonEnabled(True)
         self.limit = QSpinBox()
         self.limit.setRange(1, 10000)
@@ -231,7 +250,7 @@ class Window(QMainWindow):
         self.trim_history(self.history_limit.value())
         self.refresh_providers()
         self.controls(False)
-        if self.settings.contains("geometry"):
+        if not no_profile and self.settings.contains("geometry"):
             self.restoreGeometry(self.settings.value("geometry"))
 
     def themes(self):
@@ -294,7 +313,9 @@ class Window(QMainWindow):
         panel = QWidget()
         layout = QVBoxLayout(panel)
         layout.addWidget(QLabel("Download folder"))
-        self.path = QLineEdit(self.settings.value("folder", str(Path.home() / "Downloads" / "ImageGopher")))
+        default_folder = "" if self.temporary_profile else str(Path.home() / "Downloads" / "ImageGopher")
+        self.path = QLineEdit(self.settings.value("folder", default_folder))
+        self.path.setPlaceholderText("Choose a download folder")
         self.path.textChanged.connect(self.set_folder)
         self.choose = button("Browse…", self.choose_folder)
         self.folder = button("Open folder", self.open_folder)
@@ -320,12 +341,13 @@ class Window(QMainWindow):
         layout = QVBoxLayout(page)
         group = QGroupBox("Browser Profile")
         profile = QVBoxLayout(group)
-        self.profile_path = QLineEdit(str(session(ROOT).parent))
+        profile_dir = session(self.root).parent
+        self.profile_path = QLineEdit("Temporary profile" if self.temporary_profile else str(profile_dir))
         self.profile_path.setReadOnly(True)
         profile.addLayout(row(QLabel("Folder"), self.profile_path))
         self.open_profile = button("Open Chrome", lambda: self.open_browser("about:blank"))
         self.profile_folder = button("Open folder", lambda: QDesktopServices.openUrl(
-            QUrl.fromLocalFile(self.profile_path.text())))
+            QUrl.fromLocalFile(str(profile_dir))))
         buttons = row(self.open_profile, self.profile_folder)
         buttons.addStretch()
         profile.addLayout(buttons)
@@ -540,7 +562,7 @@ class Window(QMainWindow):
         query = self.query.text().strip()
         hosts = self.selected_hosts()
         allowed = not self.web_mode or urlsplit(query).hostname in hosts
-        self.visit.setEnabled(bool(hosts and allowed and query and session(ROOT).is_file() and not self.busy))
+        self.visit.setEnabled(bool(hosts and allowed and query and session(self.root).is_file() and not self.busy))
 
     def controls(self, busy):
         self.busy = busy
@@ -550,7 +572,7 @@ class Window(QMainWindow):
                        self.sites, self.add_web, self.open_profile, self.clear,
                        self.history_limit, self.clear_history):
             widget.setEnabled(not busy)
-        self.profile_folder.setEnabled(session(ROOT).parent.is_dir())
+        self.profile_folder.setEnabled(session(self.root).parent.is_dir())
         self.cancel.hide()
         self.index.setEnabled(False)
         self.refresh_session()
@@ -627,10 +649,11 @@ class Window(QMainWindow):
         self.select.setEnabled(bool(available) and not self.busy)
         self.all_selected = selected == available and available > 0
         self.select.setText("Clear selection" if self.all_selected else "Select all")
-        self.download.setEnabled(bool(selected and not self.busy and session(ROOT).is_file()))
+        folder = self.path.text()
+        self.download.setEnabled(bool(selected and folder and not self.busy and session(self.root).is_file()))
         self.download.setText(f"Download ({selected})" if selected else "Download")
         self.heading.setText(str(count))
-        self.folder.setEnabled(Path(self.path.text()).is_dir())
+        self.folder.setEnabled(bool(folder) and Path(folder).is_dir())
 
     def select_all(self):
         if self.all_selected:
@@ -648,7 +671,7 @@ class Window(QMainWindow):
 
     def set_folder(self, folder):
         self.settings.setValue("folder", folder)
-        self.folder.setEnabled(Path(folder).is_dir())
+        self.update_actions()
 
     def open_folder(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(self.path.text()))
@@ -676,7 +699,7 @@ class Window(QMainWindow):
             self.process.start(str(Path(sys.executable).with_name("ImageGopherWorker.exe")), [])
         else:
             self.process.start(sys.executable, ["-X", "utf8", "-u", "-m", "imagegopher.worker"])
-        self.process.write((json.dumps(dict(job, root=str(ROOT))) + "\n").encode())
+        self.process.write((json.dumps(dict(job, root=str(self.root))) + "\n").encode())
 
     def stop_job(self):
         self.stopping = True
@@ -796,17 +819,20 @@ class Window(QMainWindow):
         self.log(self.status.text())
 
     def closeEvent(self, event):
-        self.settings.setValue("geometry", self.saveGeometry())
-        self.settings.sync()
+        if self.temporary_profile is None:
+            self.settings.setValue("geometry", self.saveGeometry())
+            self.settings.sync()
         self.process.close()
         logger.removeHandler(self.activity_handler)
         self.db.close()
+        if self.temporary_profile is not None:
+            self.temporary_profile.cleanup()
         event.accept()
 
 
 def main():
     app = QApplication(sys.argv)
-    window = Window()
+    window = Window(no_profile="--no-profile" in sys.argv[1:])
     window.show()
     sys.exit(app.exec())
 

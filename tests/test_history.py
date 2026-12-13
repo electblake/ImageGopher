@@ -32,6 +32,29 @@ class HistoryTests(unittest.TestCase):
         self.addCleanup(self.window.close)
         self.window.sites.item(0, 0).setCheckState(Qt.Checked)
 
+    def test_no_profile_isolates_settings_history_and_browser(self):
+        self.window.history_limit.setValue(2)
+        self.window.path.setText("personal")
+        self.window.settings.sync()
+        with patch("imagegopher.app.user_config_path") as config:
+            isolated = Window(no_profile=True)
+            self.assertEqual(isolated.history_limit.value(), 20)
+            self.assertEqual(isolated.history.count(), 0)
+            self.assertEqual(isolated.query.text(), "")
+            self.assertEqual(isolated.path.text(), "")
+            self.assertEqual(isolated.profile_path.text(), "Temporary profile")
+            isolated.history_limit.setValue(7)
+            self.assertEqual(isolated.settings.value("history_limit", 20), 7)
+            isolated.close()
+            self.assertFalse(isolated.root.exists())
+            config.assert_not_called()
+
+        reopened = Window()
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.history_limit.value(), 2)
+        self.assertEqual(reopened.history.count(), 2)
+        self.assertEqual(reopened.path.text(), "personal")
+
     def test_limit_keeps_newest_searches_and_persists(self):
         window = self.window
         self.assertEqual(window.history_limit.value(), 20)
