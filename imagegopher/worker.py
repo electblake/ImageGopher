@@ -20,7 +20,7 @@ from PySide6.QtCore import QMimeDatabase
 
 from .bing import bing_results
 from .library import (AUTOMATIC, BING, DUCK, ENABLED, FLICKR, GOOGLE, KAGI, WEB, YANDEX,
-                      library, session, target)
+                      library, target)
 from .provider_utils import preview_bytes, request_bytes, scripts
 from .yandex import yandex_results
 
@@ -195,15 +195,14 @@ def index(db, page, provider, site, limit, results, seen, collection, search, se
     return search
 
 
-def open_browser(root, url):
+def open_browser(profile, url):
     chrome = Path(os.environ["ProgramFiles"]) / "Google/Chrome/Application/chrome.exe"
-    profile = session(root).parent
     subprocess.run([str(chrome), f"--user-data-dir={profile}", "--no-first-run",
                     "--no-default-browser-check", "--disable-background-mode", url], check=True)
 
 
-def browser_context(playwright, root, *, headless):
-    profile = session(root).resolve(strict=True).parent
+def browser_context(playwright, profile, *, headless):
+    profile = (profile / "Local State").resolve(strict=True).parent
     return playwright.chromium.launch_persistent_context(
         profile, channel="chrome", headless=headless)
 
@@ -285,16 +284,24 @@ PROVIDERS = {
 }
 
 
-def visit(playwright, root, db, jobs, query, limit, providers):
+def visit(playwright, profile, db, jobs, query, limit, providers):
     multiple = len(jobs) > 1
     automatic = multiple or jobs[0][0] in AUTOMATIC
-    visible = any(PROVIDERS[name].visible for name, _ in jobs)
-    context = browser_context(playwright, root, headless=automatic and not visible)
+    needs_window = any(PROVIDERS[name].visible for name, _ in jobs)
+    context = browser_context(playwright, profile, headless=automatic and not needs_window)
+    # Opening another tab restores minimized Chrome on Windows.
+    page = context.pages[0]
+    if automatic and needs_window:
+        cdp = context.new_cdp_session(page)
+        window = cdp.send("Browser.getWindowForTarget")
+        cdp.send("Browser.setWindowBounds", {
+            "windowId": window["windowId"], "bounds": {"windowState": "minimized"},
+        })
+        cdp.detach()
     seen = set()
     search = None
-    for position, (provider, term) in enumerate(jobs):
+    for provider, term in jobs:
         site, url = target(provider, term)
-        page = context.pages[0] if position == 0 else context.new_page()
         settings = providers[site]
         page.set_default_timeout(settings["timeout"])
         adapter = PROVIDERS[provider]
@@ -302,8 +309,7 @@ def visit(playwright, root, db, jobs, query, limit, providers):
         if provider in AUTOMATIC:
             emit("indexing", provider)
         if adapter.visible:
-            page.bring_to_front()
-            emit("log", f"Complete any {provider} verification in Chrome. Indexing starts when images appear.")
+            emit("log", f"If {provider} needs verification, restore Chrome from the taskbar to complete it.")
         results = adapter.open(page, url, seen, settings["timeout"])
         if not automatic:
             emit("ready")
@@ -312,8 +318,6 @@ def visit(playwright, root, db, jobs, query, limit, providers):
                 return
         collection = (ENABLED, query, "") if multiple else (provider, term, site)
         search = index(db, page, provider, site, limit, results, seen, collection, search, settings)
-        if position:
-            page.close()
     context.close()
     emit("indexed", len(seen))
 
@@ -438,11 +442,11 @@ def run_downloads(db, jobs, state, threads, threads_per_host):
         worker.result()
 
 
-def download(playwright, root, db, search, ids, folder, folder_format, providers, threads, threads_per_host):
+def download(playwright, profile, db, search, ids, folder, folder_format, providers, threads, threads_per_host):
     base = Path(folder).resolve()
     today = date.today().isoformat()
     directories = set()
-    context = browser_context(playwright, root, headless=True)
+    context = browser_context(playwright, profile, headless=True)
     state = context.storage_state()
     context.close()
     agent = f"ImageGopher/{version('imagegopher')} (desktop image downloader)"
@@ -479,12 +483,13 @@ def download(playwright, root, db, search, ids, folder, folder_format, providers
 def main():
     job = json.loads(input())
     root = Path(job.pop("root"))
+    profile = Path(job.pop("profile"))
     if job["action"] == "browser":
-        open_browser(root, job["url"])
+        open_browser(profile, job["url"])
         return
     db = library(root)
     with sync_playwright() as playwright:
-        {"visit": visit, "download": download}[job.pop("action")](playwright, root, db, **job)
+        {"visit": visit, "download": download}[job.pop("action")](playwright, profile, db, **job)
     db.close()
 
 

@@ -1,10 +1,12 @@
 import codecs
 import json
 import logging
+import shutil
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from platformdirs import user_config_path
 from PySide6.QtCore import QProcess, QSettings, QSignalBlocker, QSize, Qt, QUrl, Signal
@@ -14,14 +16,14 @@ from PySide6.QtWidgets import (
     QMainWindow, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QInputDialog, QGroupBox,
     QApplication, QComboBox, QDockWidget, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox,
-    QCheckBox, QFormLayout, QMenu, QTabBar, QToolButton, QVBoxLayout, QWidget,
+    QCheckBox, QFormLayout, QMenu, QMessageBox, QTabBar, QToolButton, QVBoxLayout, QWidget,
 )
 
 import qt_themes
 from superqt import QRangeSlider
 from tqdm import tqdm
 
-from .library import AUTOMATIC, ENABLED, ROOT, SITES, WEB, library, session
+from .library import AUTOMATIC, ENABLED, ROOT, SITES, WEB, library
 
 PROVIDER_FIELDS = {
     "timeout": ("Timeout", 1, 120000),
@@ -147,6 +149,121 @@ class MemorySettings:
         self.values[key] = value
 
 
+class BrowserProfiles(QDockWidget):
+    changed = Signal()
+    open_requested = Signal(str)
+
+    def __init__(self, window):
+        super().__init__("Browser Profiles", window)
+        self.settings = window.settings
+        self.default_base = window.root / "profiles"
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.addWidget(QLabel("Profiles folder"))
+        self.path = QLineEdit(self.settings.value("profiles/base", str(self.default_base)))
+        self.path.editingFinished.connect(self.apply_folder)
+        layout.addWidget(self.path)
+        browse = button("Browse…", self.browse)
+        browse.setEnabled(window.temporary_profile is None)
+        self.path.setReadOnly(window.temporary_profile is not None)
+        layout.addLayout(row(browse, button("Open folder", self.open_folder)))
+        layout.addWidget(QLabel("Active profile"))
+        self.active = QComboBox()
+        self.active.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.active.currentIndexChanged.connect(self.select_profile)
+        layout.addWidget(self.active)
+        self.sessions = QListWidget()
+        self.sessions.setSelectionMode(QListWidget.NoSelection)
+        self.sessions.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        layout.addWidget(self.sessions)
+        layout.addWidget(button("Add session…", self.add_session))
+        self.setWidget(panel)
+        self.base = Path(self.path.text())
+        self.base.mkdir(parents=True, exist_ok=True)
+        self.populate(self.settings.value("profiles/active", ""))
+
+    @property
+    def profile(self):
+        return self.base / self.active.currentData()
+
+    def open_folder(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.base)))
+
+    def browse(self):
+        folder = QFileDialog.getExistingDirectory(self, "Profiles folder", str(self.base))
+        if folder:
+            self.path.setText(folder)
+            self.apply_folder()
+
+    def apply_folder(self):
+        base = Path(self.path.text()).expanduser().absolute()
+        if base != self.base:
+            base.mkdir(parents=True, exist_ok=True)
+            self.base = base
+            self.settings.setValue("profiles/base", str(base))
+            self.populate("")
+        self.path.setText(str(base))
+
+    def create_session(self, name):
+        folder = self.base / f"session-{uuid4().hex}"
+        folder.mkdir()
+        (folder / "imagegopher.txt").write_text(name, encoding="utf-8")
+        return folder.name
+
+    def add_session(self):
+        name, accepted = QInputDialog.getText(self, "Add session", "Profile name")
+        if accepted and name.strip():
+            self.populate(self.create_session(name.strip()))
+
+    def delete_session(self, folder, name):
+        answer = QMessageBox.question(
+            self, "Delete session", f'Permanently delete “{name}” and its Chrome data?\n\n{folder}',
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer == QMessageBox.Yes:
+            shutil.rmtree(folder)
+            self.populate(self.active.currentData())
+
+    def populate(self, selected):
+        profiles = {}
+        # Keep existing Chrome data in its original host-encoded directories.
+        if self.base == self.default_base:
+            for host, name in (("www.google.com", "Default"), ("kagi.com", "Kagi")):
+                folder = self.base / host.encode().hex()
+                if folder.is_dir():
+                    profiles[folder.name] = name
+        for marker in sorted(self.base.glob("session-*/imagegopher.txt")):
+            profiles[marker.parent.name] = marker.read_text(encoding="utf-8")
+        if not profiles:
+            profiles[self.create_session("Default")] = "Default"
+        self.sessions.clear()
+        with QSignalBlocker(self.active):
+            self.active.clear()
+            for key, name in profiles.items():
+                self.active.addItem(name, key)
+                folder = self.base / key
+                widget = QWidget()
+                label = QLabel(name)
+                label.setTextFormat(Qt.PlainText)
+                label.setMinimumWidth(0)
+                label.setToolTip(name)
+                buttons = row(label,
+                              button("Open", lambda checked, p=folder: self.open_requested.emit(str(p))),
+                              button("Delete", lambda checked, p=folder, n=name: self.delete_session(p, n)))
+                buttons.setContentsMargins(4, 2, 4, 2)
+                buttons.setStretch(0, 1)
+                widget.setLayout(buttons)
+                item = QListWidgetItem(self.sessions)
+                item.setSizeHint(QSize(0, widget.sizeHint().height()))
+                self.sessions.setItemWidget(item, widget)
+            if selected in profiles:
+                self.active.setCurrentIndex(self.active.findData(selected))
+        self.select_profile()
+
+    def select_profile(self):
+        self.settings.setValue("profiles/active", self.active.currentData())
+        self.changed.emit()
+
+
 class Window(QMainWindow):
     activity_message = Signal(str)
     ALL_PROVIDERS = "All"
@@ -225,6 +342,10 @@ class Window(QMainWindow):
         self.statusBar().addPermanentWidget(self.cancel)
         self.image_providers()
         self.output_settings()
+        self.profiles = BrowserProfiles(self)
+        self.addDockWidget(Qt.RightDockWidgetArea, self.profiles)
+        self.view_menu.addAction(self.profiles.toggleViewAction())
+        self.profiles.open_requested.connect(lambda path: self.open_browser("about:blank", path))
         self.activity_panel()
         self.resizeDocks([self.providers_dock, self.output_dock], [260, 280], Qt.Horizontal)
         self.resizeDocks([self.activity_dock], [180], Qt.Vertical)
@@ -247,6 +368,8 @@ class Window(QMainWindow):
         self.provider.currentIndexChanged.connect(self.switch)
         self.query.textChanged.connect(self.refresh_session)
         self.busy = False
+        self.profiles.changed.connect(self.refresh_session)
+        self.profiles.changed.connect(self.update_actions)
         self.trim_history(self.history_limit.value())
         self.refresh_providers()
         self.controls(False)
@@ -339,20 +462,6 @@ class Window(QMainWindow):
         page = QWidget()
         self.tabs.addTab(page, "Settings")
         layout = QVBoxLayout(page)
-        group = QGroupBox("Browser Profile")
-        profile = QVBoxLayout(group)
-        profile_dir = session(self.root).parent
-        self.profile_path = QLineEdit("Temporary profile" if self.temporary_profile else str(profile_dir))
-        self.profile_path.setReadOnly(True)
-        profile.addLayout(row(QLabel("Folder"), self.profile_path))
-        self.open_profile = button("Open Chrome", lambda: self.open_browser("about:blank"))
-        self.profile_folder = button("Open folder", lambda: QDesktopServices.openUrl(
-            QUrl.fromLocalFile(str(profile_dir))))
-        buttons = row(self.open_profile, self.profile_folder)
-        buttons.addStretch()
-        profile.addLayout(buttons)
-        layout.addWidget(group)
-
         history = QGroupBox("History")
         self.history_limit = QSpinBox()
         self.history_limit.setRange(1, 10000)
@@ -497,7 +606,7 @@ class Window(QMainWindow):
         host.setData(Qt.UserRole, url)
         host.setData(Qt.UserRole + 1, name)
         action = QAction("Open in Chrome", self)
-        action.triggered.connect(lambda: self.open_browser(url))
+        action.triggered.connect(lambda: self.open_browser(url, str(self.profiles.profile)))
         self.chrome_actions[site] = action
         checked = self.settings.value("enabled/" + site, False, type=bool)
         host.setCheckState(Qt.Checked if checked else Qt.Unchecked)
@@ -530,10 +639,10 @@ class Window(QMainWindow):
         host = self.provider.currentData()
         return [host] if host else list(self.enabled)
 
-    def open_browser(self, url):
+    def open_browser(self, url, profile):
         self.done = ""
         self.status.setText("Chrome open")
-        self.start(action="browser", url=url)
+        self.start(action="browser", url=url, profile=profile)
 
     def switch(self):
         hosts = self.selected_hosts()
@@ -562,17 +671,17 @@ class Window(QMainWindow):
         query = self.query.text().strip()
         hosts = self.selected_hosts()
         allowed = not self.web_mode or urlsplit(query).hostname in hosts
-        self.visit.setEnabled(bool(hosts and allowed and query and session(self.root).is_file() and not self.busy))
+        ready = (self.profiles.profile / "Local State").is_file()
+        self.visit.setEnabled(bool(hosts and allowed and query and ready and not self.busy))
 
     def controls(self, busy):
         self.busy = busy
         for action in self.chrome_actions.values():
             action.setEnabled(not busy)
         for widget in (self.provider, self.query, self.limit, self.history, self.choose, self.path, self.folder_format,
-                       self.sites, self.add_web, self.open_profile, self.clear,
+                       self.sites, self.add_web, self.profiles.widget(), self.clear,
                        self.history_limit, self.clear_history):
             widget.setEnabled(not busy)
-        self.profile_folder.setEnabled(session(self.root).parent.is_dir())
         self.cancel.hide()
         self.index.setEnabled(False)
         self.refresh_session()
@@ -650,7 +759,8 @@ class Window(QMainWindow):
         self.all_selected = selected == available and available > 0
         self.select.setText("Clear selection" if self.all_selected else "Select all")
         folder = self.path.text()
-        self.download.setEnabled(bool(selected and folder and not self.busy and session(self.root).is_file()))
+        ready = (self.profiles.profile / "Local State").is_file()
+        self.download.setEnabled(bool(selected and folder and not self.busy and ready))
         self.download.setText(f"Download ({selected})" if selected else "Download")
         self.heading.setText(str(count))
         self.folder.setEnabled(bool(folder) and Path(folder).is_dir())
@@ -689,6 +799,7 @@ class Window(QMainWindow):
             self.progress.setRange(0, self.total)
             self.progress.setValue(0)
         if self.action in ("visit", "download"):
+            job["profile"] = str(self.profiles.profile)
             sites = (self.sites.item(i, 0).text() for i in range(self.sites.rowCount()))
             job["providers"] = {site: self.provider_settings(site) for site in sites}
             self.meter = ActivityMeter(self.progress_text, self.total if self.action == "download" else None)

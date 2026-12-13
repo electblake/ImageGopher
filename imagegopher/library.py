@@ -42,13 +42,8 @@ def target(provider, query):
     return urlsplit(base).hostname, base + "?" + urlencode(params)
 
 
-def session(root):
-    # Keep the existing ImageGopher Chrome data directory used for Google sign-in.
-    return root / "profiles" / "www.google.com".encode().hex() / "Local State"
-
-
 def library(root: Path):
-    (root / "profiles").mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(root / "library.db")
     db.row_factory = sqlite3.Row
     db.executescript("""

@@ -5,10 +5,10 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QApplication, QSpinBox, QTabBar, QToolButton
+from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton, QSpinBox, QTabBar, QToolButton
 
 from imagegopher.app import Window
-from imagegopher.library import BING, ENABLED, GOOGLE, KAGI, SITES, YANDEX, library, session
+from imagegopher.library import BING, ENABLED, GOOGLE, KAGI, SITES, YANDEX, library
 from imagegopher.worker import PROVIDERS, download, google_results, open_browser, paced_results, visit
 
 
@@ -19,6 +19,46 @@ class ProviderTests(unittest.TestCase):
 
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
+
+    def test_profiles_preserve_existing_data_and_route_session_actions(self):
+        self.enterContext(patch("imagegopher.app.ROOT", self.root))
+        self.enterContext(patch("imagegopher.app.user_config_path", return_value=self.root))
+        existing = self.root / "profiles" / b"www.google.com".hex()
+        existing.mkdir(parents=True)
+        (existing / "Local State").touch()
+        window = Window()
+        self.addCleanup(window.close)
+        dock = window.profiles
+        self.assertEqual(window.dockWidgetArea(dock), Qt.RightDockWidgetArea)
+        self.assertEqual(dock.profile, existing)
+        window.sites.item(0, 0).setCheckState(Qt.Checked)
+        window.query.setText("Scifi")
+        self.assertTrue(window.visit.isEnabled())
+        with patch("imagegopher.app.QInputDialog.getText", return_value=("Other", True)):
+            dock.add_session()
+        other = dock.profile
+        self.assertEqual(other.parent, existing.parent)
+        self.assertFalse(window.visit.isEnabled())
+        dock.active.setCurrentIndex(0)
+        self.assertTrue(window.visit.isEnabled())
+        buttons = dock.sessions.itemWidget(dock.sessions.item(1)).findChildren(QPushButton)
+        with patch.object(window, "start") as start:
+            buttons[0].click()
+            start.assert_called_once_with(action="browser", url="about:blank", profile=str(other))
+        self.assertEqual(dock.profile, existing)
+        dock.active.setCurrentIndex(1)
+        window.settings.sync()
+        reopened = Window()
+        self.assertEqual(reopened.profiles.profile, other)
+        reopened.close()
+        with patch("imagegopher.app.QMessageBox.question", return_value=QMessageBox.Yes):
+            buttons[1].click()
+        self.assertFalse(other.exists())
+        self.assertEqual(dock.profile, existing)
+        dock.path.setText(str(self.root / "new base"))
+        dock.apply_folder()
+        self.assertEqual(dock.profile.parent, self.root / "new base")
+        self.assertTrue((existing / "Local State").exists())
 
     def test_provider_menu_and_tab_open_profile_at_provider_homepage(self):
         self.enterContext(patch("imagegopher.app.ROOT", self.root))
@@ -33,25 +73,27 @@ class ProviderTests(unittest.TestCase):
             action.trigger()
 
         with patch.object(window, "start") as start:
+            profile = str(window.profiles.profile)
             item, = window.sites.findItems("www.google.com", Qt.MatchExactly)
             QTimer.singleShot(0, choose_chrome)
             window.provider_menu(window.sites.visualItemRect(item).center())
-            start.assert_called_once_with(action="browser", url=SITES[GOOGLE])
+            start.assert_called_once_with(action="browser", url=SITES[GOOGLE], profile=profile)
             window.edit_provider("kagi.com")
             chrome = window.tabs.currentWidget().findChild(QToolButton)
             self.assertEqual(chrome.text(), "Open in Chrome")
             chrome.click()
-            start.assert_called_with(action="browser", url=SITES[KAGI])
+            start.assert_called_with(action="browser", url=SITES[KAGI], profile=profile)
             window.controls(True)
             self.assertFalse(chrome.isEnabled())
             window.controls(False)
-            window.open_profile.click()
-            start.assert_called_with(action="browser", url="about:blank")
+            sessions = window.profiles.sessions
+            sessions.itemWidget(sessions.item(0)).findChild(QPushButton).click()
+            start.assert_called_with(action="browser", url="about:blank", profile=profile)
 
         with patch("imagegopher.worker.subprocess.run") as run:
-            open_browser(self.root, SITES[GOOGLE])
+            open_browser(window.profiles.profile, SITES[GOOGLE])
             args = run.call_args.args[0]
-            self.assertIn(f"--user-data-dir={session(self.root).parent}", args)
+            self.assertIn(f"--user-data-dir={profile}", args)
             self.assertEqual(args[-1], SITES[GOOGLE])
 
     def test_bing_and_yandex_can_be_selected_independently_or_together(self):
@@ -80,13 +122,23 @@ class ProviderTests(unittest.TestCase):
                     "yandex.com": dict(timeout=9000, index_interval=0, download_interval=700)}
         shared = (("https://cdn.example/a.jpg", "https://a.example/photo", "a", 900, 600), b"a")
         unique = (("https://cdn.example/b.jpg", "https://b.example/photo", "b", 800, 600), b"b")
-        with (patch("imagegopher.worker.browser_context"),
+        with (patch("imagegopher.worker.browser_context") as browser,
               patch("imagegopher.worker.emit"),
               patch.object(PROVIDERS[BING], "open", return_value=[shared]) as bing,
               patch.object(PROVIDERS[YANDEX], "open", return_value=[shared, unique]) as yandex,
               patch("imagegopher.worker.run_downloads") as run):
             query = "red & blue"
+            context = browser.return_value
+            page = context.pages[0]
+            cdp = context.new_cdp_session.return_value
+            cdp.send.return_value = {"windowId": 42}
             visit(None, self.root, db, [(BING, query), (YANDEX, query)], query, 1, settings)
+            context.new_cdp_session.assert_called_once_with(page)
+            cdp.send.assert_called_with("Browser.setWindowBounds", {
+                "windowId": 42, "bounds": {"windowState": "minimized"},
+            })
+            context.new_page.assert_not_called()
+            page.bring_to_front.assert_not_called()
             self.assertEqual(bing.call_args.args[1], "https://www.bing.com/images/search?q=%22red+%26+blue%22")
             self.assertEqual(yandex.call_args.args[1], "https://yandex.com/images/search?text=%22red+%26+blue%22")
             download(None, self.root, db, 1, [1, 2], self.root, "{site}", settings, 2, 1)

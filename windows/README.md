@@ -17,4 +17,7 @@ version in `pyproject.toml`. Rebuilding replaces the generated application direc
 Distribute the setup executable. It installs for the current user, creates a
 Start menu shortcut, and registers an uninstaller. Python is included. Google
 Chrome must be installed at `%ProgramFiles%\Google\Chrome\Application\chrome.exe`.
-Use **Settings → Open Chrome** to initialize the browser profile before searching.
+In **View → Browser Profiles**, click **Open** beside a session, sign in if needed, and close Chrome before searching.
+**Active profile** selects the session for searches, downloads, and provider shortcuts.
+**Add session** creates and selects a separate Chrome profile. The profiles folder is the parent
+of all sessions. Changing it switches folders without moving Chrome data or search history.
