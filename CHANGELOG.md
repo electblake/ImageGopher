@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added live activity logs and download progress counts.
 - Added concurrent downloads with overall and per-host thread limits.
 - Added a helper to check whether `gallery-dl` supports a URL without fetching it.
+- Added the Release This skill to publish GitHub releases with the Windows installer attached.
 
 ### Changed
 
