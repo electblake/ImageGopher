@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton, QSpinBox, QTabBar, QToolButton
 
-from imagegopher.app import ProfileName, Window
+from imagegopher.app import ProfileName, ProviderDialog, Window
 from imagegopher.library import BING, ENABLED, GOOGLE, KAGI, SITES, YANDEX, library
 from imagegopher.worker import PROVIDERS, download, google_results, open_browser, paced_results, visit
 
@@ -21,6 +21,76 @@ class ProviderTests(unittest.TestCase):
 
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
+
+    def test_manage_providers_filters_and_updates_membership_and_search(self):
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        self.assertEqual(window.sites.rowCount(), 1)
+        self.assertEqual(window.sites.item(0, 0).text(), "kagi.com")
+        window.manage_providers.click()
+        dialog = window.findChild(ProviderDialog)
+        table = dialog.table
+        self.assertEqual(table.rowCount(), len(SITES))
+        for query in ("GOOGLE IM", "gle.co"):
+            dialog.search.setText(query)
+            i, = [r for r in range(table.rowCount()) if not table.isRowHidden(r)]
+            self.assertEqual(table.item(i, 0).text(), GOOGLE)
+        action = table.cellWidget(i, 2)
+        self.assertEqual(action.text(), "Add")
+        action.click()
+        self.assertEqual(action.text(), "Remove")
+        self.assertEqual(window.sites.rowCount(), 2)
+        item = window.sites.item(1, 0)
+        self.assertEqual(item.text(), "www.google.com")
+        item.setCheckState(Qt.Checked)
+        self.assertEqual(window.selected_hosts(), ["www.google.com"])
+        item.setCheckState(Qt.Unchecked)
+        self.assertEqual(window.selected_hosts(), [])
+        self.assertEqual(action.text(), "Remove")
+        window.edit_provider(item.text())
+        window.tabs.currentWidget().findChild(QSpinBox).setValue(45000)
+        item.setCheckState(Qt.Checked)
+        action.click()
+        self.assertEqual(window.provider_tabs, {})
+        self.assertEqual(window.selected_hosts(), [])
+        self.assertEqual(window.sites.rowCount(), 1)
+        self.assertEqual(dialog.search.text(), "gle.co")
+        self.assertEqual(action.text(), "Add")
+        action.click()
+        self.assertEqual(window.selected_hosts(), ["www.google.com"])
+        self.assertEqual(window.provider_settings("www.google.com")["timeout"], 45000)
+        dialog.search.clear()
+        self.assertFalse(any(table.isRowHidden(r) for r in range(table.rowCount())))
+        dialog.close()
+
+    def test_empty_selection_and_custom_site_persist_independently_of_history(self):
+        self.enterContext(patch("imagegopher.app.ROOT", self.root))
+        self.enterContext(patch("imagegopher.app.user_config_path", return_value=self.root))
+        window = Window()
+        window.db.execute("INSERT INTO searches(provider, site, query) VALUES('Web page', 'old.org', 'https://old.org')")
+        window.db.commit()
+        window.remove_site("kagi.com")
+        window.close()
+        empty = Window()
+        self.assertEqual(empty.sites.rowCount(), 0)
+        empty.manage_providers.click()
+        dialog = empty.findChild(ProviderDialog)
+        with patch("imagegopher.app.QInputDialog.getText", return_value=("https://example.org/photos", True)):
+            dialog.add_web.click()
+            dialog.add_web.click()
+        self.assertEqual(empty.sites.rowCount(), 1)
+        empty.sites.item(0, 0).setCheckState(Qt.Checked)
+        dialog.close()
+        empty.close()
+        reopened = Window()
+        self.assertEqual(reopened.selected_hosts(), ["example.org"])
+        self.assertEqual(reopened.query.text(), "https://example.org/photos")
+        reopened.remove_site("example.org")
+        reopened.close()
+        final = Window()
+        self.addCleanup(final.close)
+        self.assertEqual(final.sites.rowCount(), 0)
+        self.assertIn("example.org", final.catalog)
 
     def test_profiles_preserve_existing_data_and_route_session_actions(self):
         self.enterContext(patch("imagegopher.app.ROOT", self.root))
@@ -99,6 +169,7 @@ class ProviderTests(unittest.TestCase):
         self.enterContext(patch("imagegopher.app.ROOT", self.root))
         self.enterContext(patch("imagegopher.app.user_config_path", return_value=self.root))
         window = Window()
+        window.add_site("www.google.com")
         site = window.sites.item(0, 0).text()
         other = window.sites.item(1, 0).text()
         self.assertEqual(window.sites.item(0, 1).text(), "Never")
@@ -127,6 +198,8 @@ class ProviderTests(unittest.TestCase):
         self.enterContext(patch("imagegopher.app.user_config_path", return_value=self.root))
         window = Window()
         self.addCleanup(window.close)
+
+        window.add_site("www.google.com")
 
         def choose_chrome():
             menu = QApplication.activePopupWidget()
@@ -166,6 +239,7 @@ class ProviderTests(unittest.TestCase):
         window.query.setText("red & blue")
         with patch.object(window, "start") as start:
             for provider, host in [(BING, "www.bing.com"), (YANDEX, "yandex.com")]:
+                window.add_site(host)
                 item, = window.sites.findItems(host, Qt.MatchExactly)
                 item.setCheckState(Qt.Checked)
                 window.provider.setCurrentIndex(window.provider.findData(host))
@@ -216,6 +290,7 @@ class ProviderTests(unittest.TestCase):
         self.enterContext(patch("imagegopher.app.user_config_path", return_value=self.root))
         window = Window()
         self.addCleanup(window.close)
+        window.add_site("www.google.com")
         tabs = window.tabs
         bar = tabs.tabBar()
         for i in range(2):

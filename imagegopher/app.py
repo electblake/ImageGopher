@@ -3,6 +3,7 @@ import json
 import logging
 import shutil
 import sys
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,7 +16,7 @@ from PySide6.QtGui import QColor, QPainter, QPen, QAction, QActionGroup, QDeskto
 from PySide6.QtWidgets import (
     QSizePolicy, QStyle, QStyledItemDelegate,
     QMainWindow, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QInputDialog, QGroupBox,
-    QApplication, QComboBox, QDockWidget, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+    QApplication, QComboBox, QDialog, QDockWidget, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox,
     QCheckBox, QFormLayout, QMenu, QMessageBox, QTabBar, QToolButton, QVBoxLayout, QWidget,
 )
@@ -24,7 +25,7 @@ import qt_themes
 from superqt import QRangeSlider
 from tqdm import tqdm
 
-from .library import AUTOMATIC, ENABLED, ROOT, SITES, WEB, library
+from .library import AUTOMATIC, ENABLED, KAGI, ROOT, SITES, WEB, library
 from .updates import UpdateDialog
 
 PROVIDER_FIELDS = {
@@ -324,6 +325,87 @@ class BrowserProfiles(QDockWidget):
         self.changed.emit()
 
 
+@dataclass
+class ProviderRow:
+    host: QTableWidgetItem
+    last_used: QTableWidgetItem
+    chrome: QAction
+
+
+class ProviderDialog(QDialog):
+    def __init__(self, window):
+        super().__init__(window)
+        self.owner = window
+        self.setWindowTitle("Manage Image Providers")
+        self.resize(560, 420)
+        layout = QVBoxLayout(self)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search by site name or hostname")
+        self.search.setClearButtonEnabled(True)
+        layout.addWidget(self.search)
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["Site name", "Hostname", "Action"])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.table.verticalHeader().hide()
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        layout.addWidget(self.table)
+        self.buttons = {}
+        for site in window.catalog:
+            self.add_row(site)
+        self.search.textChanged.connect(self.filter_sites)
+        self.add_web = button("Add site…", self.new_site)
+        footer = row(self.add_web)
+        footer.addStretch()
+        close = button("Close", self.accept)
+        footer.addWidget(close)
+        layout.addLayout(footer)
+        self.add_web.setAutoDefault(False)
+        close.setAutoDefault(False)
+
+    def add_row(self, site):
+        i = self.table.rowCount()
+        self.table.insertRow(i)
+        self.table.setItem(i, 0, QTableWidgetItem(self.owner.catalog[site][0]))
+        self.table.setItem(i, 1, QTableWidgetItem(site))
+        action = button("", lambda: self.toggle(site))
+        action.setAutoDefault(False)
+        self.table.setCellWidget(i, 2, action)
+        self.buttons[site] = action
+        self.update_action(site)
+
+    def update_action(self, site):
+        added = site in self.owner.added_sites
+        self.buttons[site].setText("Remove" if added else "Add")
+
+    def toggle(self, site):
+        if site in self.owner.added_sites:
+            self.owner.remove_site(site)
+        else:
+            self.owner.add_site(site)
+        self.update_action(site)
+
+    def filter_sites(self, text):
+        query = text.casefold()
+        for i in range(self.table.rowCount()):
+            match = any(query in self.table.item(i, col).text().casefold() for col in (0, 1))
+            self.table.setRowHidden(i, not match)
+
+    def new_site(self):
+        url, accepted = QInputDialog.getText(self, "Add site", "URL")
+        if accepted:
+            address = QUrl.fromUserInput(url).toString()
+            site = urlsplit(address).hostname
+            if site not in self.owner.catalog or self.owner.catalog[site][0] == WEB:
+                self.owner.save_web_site(site, address)
+            if site not in self.buttons:
+                self.add_row(site)
+                self.filter_sites(self.search.text())
+            if site not in self.owner.added_sites:
+                self.toggle(site)
+
+
 class Window(QMainWindow):
     activity_message = Signal(str)
     ALL_PROVIDERS = "All"
@@ -596,8 +678,7 @@ class Window(QMainWindow):
             self.update_actions()
 
     def image_providers(self):
-        self.chrome_actions = {}
-        self.last_used_cells = {}
+        self.added_sites = {}
         self.providers_dock = QDockWidget("Image Providers", self)
         panel = QWidget()
         layout = QVBoxLayout(panel)
@@ -612,25 +693,25 @@ class Window(QMainWindow):
         self.sites.setContextMenuPolicy(Qt.CustomContextMenu)
         self.sites.customContextMenuRequested.connect(self.provider_menu)
         layout.addWidget(self.sites)
-        self.add_web = button("Add site…", self.new_site)
-        layout.addWidget(self.add_web)
+        self.manage_providers = button("Manage Providers", self.show_providers)
+        layout.addWidget(self.manage_providers)
         self.providers_dock.setWidget(panel)
         self.addDockWidget(Qt.LeftDockWidgetArea, self.providers_dock)
         self.view_menu.addAction(self.providers_dock.toggleViewAction())
-        for name, url in SITES.items():
-            self.add_site(name, url)
-        for record in self.db.execute("SELECT url FROM sites ORDER BY host"):
-            self.add_site(WEB, record["url"])
-        for record in self.db.execute("SELECT site, query FROM searches WHERE provider=? GROUP BY site", (WEB,)):
-            self.add_site(WEB, record["query"])
-        self.sites.setCurrentCell(0, 0)
+        self.catalog = {host: (WEB, url) for host, url in self.db.execute("SELECT host, url FROM sites ORDER BY host")}
+        self.catalog.update({urlsplit(url).hostname: (name, url) for name, url in SITES.items()})
+        initial = json.dumps([urlsplit(SITES[KAGI]).hostname])
+        for site in json.loads(self.settings.value("providers/added", initial)):
+            self.insert_site(site)
+        if self.sites.rowCount():
+            self.sites.setCurrentCell(0, 0)
         self.sites.itemChanged.connect(self.toggle_site)
         self.usage_timer = QTimer(self)
         self.usage_timer.timeout.connect(self.refresh_last_used)
         self.usage_timer.start(60000)
 
     def refresh_last_used(self):
-        for site in self.last_used_cells:
+        for site in self.added_sites:
             self.update_last_used_cell(site)
 
     def update_last_used_cell(self, site):
@@ -639,7 +720,7 @@ class Window(QMainWindow):
         if used:
             days = (date.today() - date.fromisoformat(used)).days
             text = "1 day ago" if days == 1 else f"{days} days ago"
-        self.last_used_cells[site].setText(text)
+        self.added_sites[site].last_used.setText(text)
 
     def set_last_used(self, site, used):
         self.settings.setValue(f"providers/{site}/last_used", used)
@@ -651,7 +732,7 @@ class Window(QMainWindow):
             site = self.sites.item(item.row(), 0).text()
             menu = QMenu()
             edit = menu.addAction("Edit provider")
-            menu.addAction(self.chrome_actions[site])
+            menu.addAction(self.added_sites[site].chrome)
             if menu.exec(self.sites.viewport().mapToGlobal(point)) == edit:
                 self.edit_provider(site)
 
@@ -666,7 +747,7 @@ class Window(QMainWindow):
             group = QGroupBox(site)
             form = QFormLayout(group)
             chrome = QToolButton()
-            chrome.setDefaultAction(self.chrome_actions[site])
+            chrome.setDefaultAction(self.added_sites[site].chrome)
             form.addRow("Session", chrome)
             for key, value in self.provider_settings(site).items():
                 label, minimum, _ = PROVIDER_FIELDS[key]
@@ -692,33 +773,46 @@ class Window(QMainWindow):
         self.tabs.removeTab(index)
         page.deleteLater()
 
-    def new_site(self):
-        url, accepted = QInputDialog.getText(self, "Add site", "URL")
-        if accepted:
-            address = QUrl.fromUserInput(url).toString()
-            self.db.execute("INSERT OR REPLACE INTO sites VALUES(?,?)", (urlsplit(address).hostname, address))
-            self.db.commit()
-            self.add_site(WEB, address)
+    def show_providers(self):
+        dialog = ProviderDialog(self)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.open()
 
-    def add_site(self, name, url):
-        site = urlsplit(url).hostname
-        for i in range(self.sites.rowCount()):
-            if self.sites.item(i, 0).text() == site:
-                self.sites.setCurrentCell(i, 0)
-                return
+    def save_web_site(self, site, address):
+        self.db.execute("INSERT OR REPLACE INTO sites VALUES(?,?)", (site, address))
+        self.db.commit()
+        self.catalog[site] = (WEB, address)
+        if site in self.added_sites:
+            self.refresh_providers()
+
+    def add_site(self, site):
+        with QSignalBlocker(self.sites):
+            self.insert_site(site)
+        self.save_sites()
+
+    def remove_site(self, site):
+        if site in self.provider_tabs:
+            self.close_provider(self.tabs.indexOf(self.provider_tabs[site]))
+        provider = self.added_sites.pop(site)
+        provider.chrome.deleteLater()
+        self.sites.removeRow(provider.host.row())
+        self.save_sites()
+
+    def save_sites(self):
+        self.settings.setValue("providers/added", json.dumps(list(self.added_sites)))
+        self.refresh_providers()
+
+    def insert_site(self, site):
         i = self.sites.rowCount()
         self.sites.insertRow(i)
         host = QTableWidgetItem(site)
-        host.setData(Qt.UserRole, url)
-        host.setData(Qt.UserRole + 1, name)
         action = QAction("Open in Chrome", self)
-        action.triggered.connect(lambda: self.open_browser(url, str(self.profiles.profile)))
-        self.chrome_actions[site] = action
+        action.triggered.connect(lambda: self.open_browser(self.catalog[site][1], str(self.profiles.profile)))
+        self.added_sites[site] = ProviderRow(host, QTableWidgetItem(), action)
         checked = self.settings.value("enabled/" + site, False, type=bool)
         host.setCheckState(Qt.Checked if checked else Qt.Unchecked)
         self.sites.setItem(i, 0, host)
-        self.last_used_cells[site] = QTableWidgetItem()
-        self.sites.setItem(i, 1, self.last_used_cells[site])
+        self.sites.setItem(i, 1, self.added_sites[site].last_used)
         self.update_last_used_cell(site)
         self.sites.setCurrentCell(i, 0)
 
@@ -734,12 +828,10 @@ class Window(QMainWindow):
         self.provider.clear()
         self.provider.addItem(self.ALL_PROVIDERS, "")
         self.enabled.clear()
-        for i in range(self.sites.rowCount()):
-            item = self.sites.item(i, 0)
-            if item.checkState() == Qt.Checked:
-                site = item.text()
-                name = item.data(Qt.UserRole + 1)
-                self.enabled[site] = (name, item.data(Qt.UserRole))
+        for site, provider in self.added_sites.items():
+            if provider.host.checkState() == Qt.Checked:
+                self.enabled[site] = self.catalog[site]
+                name = self.catalog[site][0]
                 self.provider.addItem(site if name == WEB else name, site)
         if previous in self.enabled:
             self.provider.setCurrentIndex(self.provider.findData(previous))
@@ -790,10 +882,10 @@ class Window(QMainWindow):
 
     def controls(self, busy):
         self.busy = busy
-        for action in self.chrome_actions.values():
-            action.setEnabled(not busy)
+        for provider in self.added_sites.values():
+            provider.chrome.setEnabled(not busy)
         for widget in (self.provider, self.query, self.limit, self.history, self.choose, self.path, self.folder_format,
-                       self.sites, self.add_web, self.profiles.widget(), self.clear,
+                       self.sites, self.manage_providers, self.profiles.widget(), self.clear,
                        self.history_dock.widget()):
             widget.setEnabled(not busy)
         self.update_history_load()
@@ -941,8 +1033,7 @@ class Window(QMainWindow):
             self.progress.setValue(0)
         if self.action in ("visit", "download"):
             job["profile"] = str(self.profiles.profile)
-            sites = (self.sites.item(i, 0).text() for i in range(self.sites.rowCount()))
-            job["providers"] = {site: self.provider_settings(site) for site in sites}
+            job["providers"] = {site: self.provider_settings(site) for site in self.added_sites}
             self.meter = ActivityMeter(self.progress_text, self.total if self.action == "download" else None)
             self.progress_text.show()
         self.decoder = codecs.getincrementaldecoder("utf-8")()
