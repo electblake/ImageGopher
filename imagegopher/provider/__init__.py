@@ -22,6 +22,7 @@ REDDIT = "Reddit"
 BELLAZON = "Bellazon"
 LISTAL = "Listal"
 BUNKR = "Bunkr"
+PORNGIFPIC = "PornGIFPic"
 WEB = "Web page"
 ENABLED = "Enabled providers"
 SITES = {
@@ -47,11 +48,12 @@ SITES = {
     BELLAZON: "https://www.bellazon.com/main/",
     LISTAL: "https://www.listal.com/",
     BUNKR: "https://bunkr.cr/",
+    PORNGIFPIC: "https://www.porngifpic.com/",
 }
-FORUM_ONLY = {IMAGEFAP, PHUN, PICTOA, BELLAZON, BUNKR, LISTAL, REDDIT, SCROLLLER}
+FORUM_ONLY = {IMAGEFAP, PHUN, PICTOA, PINTEREST, BELLAZON, BUNKR, LISTAL, REDDIT, SCROLLLER}
 AUTOMATIC = frozenset(SITES) - {VIPER, FAMOUSBOARD} - FORUM_ONLY
 DIRECT_MP4 = {REDGIFS, EROME, IMGUR}
-UNQUOTED = {FAMOUSBOARD, PICTOA, REDGIFS, SCROLLLER, LISTAL, BUNKR}
+UNQUOTED = {FAMOUSBOARD, PICTOA, REDGIFS, SCROLLLER, LISTAL, BUNKR, PORNGIFPIC}
 
 
 def format_query(query, settings):
@@ -67,6 +69,8 @@ def target(provider, query, providers):
     query = format_query(query, providers[site])
     if provider == REDGIFS:
         return site, SITES[REDGIFS] + "gifs/" + quote(query, safe="")
+    if provider == PORNGIFPIC:
+        return site, SITES[PORNGIFPIC] + "search/" + quote(query, safe="")
     if provider == STARTPAGE:
         # Startpage submits the query with the browser session's form fields.
         return site, query
@@ -79,7 +83,6 @@ def target(provider, query, providers):
         FLICKR: ("https://www.flickr.com/search/", {"text": query}),
         EROME: (SITES[EROME] + "search", {"q": query}),
         IMGUR: (SITES[IMGUR] + "search", {"q": query}),
-        PINTEREST: (SITES[PINTEREST] + "search/pins/", {"q": query, "rs": "content_type_filter", "filter_location": 1}),
         DUCK: ("https://duckduckgo.com/", {"ia": "images", "origin": "funnel_home_website",
                                        "t": "h_", "q": query, "iax": "images"}),
     }[provider]

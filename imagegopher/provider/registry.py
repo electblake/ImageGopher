@@ -1,5 +1,6 @@
 from . import (BAIDU, BELLAZON, BING, BUNKR, DUCK, EROME, FAMOUSBOARD, FLICKR, GOOGLE, IMAGEFAP, IMGUR,
-               KAGI, LISTAL, PHUN, PICTOA, PINTEREST, REDDIT, REDGIFS, SCROLLLER, SITES, STARTPAGE, VIPER, WEB, YANDEX)
+               KAGI, LISTAL, PHUN, PICTOA, PINTEREST, PORNGIFPIC, REDDIT, REDGIFS, SCROLLLER, SITES,
+               STARTPAGE, VIPER, WEB, YANDEX)
 from .baidu import Baidu
 from .bellazon import Bellazon
 from .bunkr import Bunkr
@@ -15,6 +16,7 @@ from .listal import Listal
 from .phun import Phun
 from .pictoa import Pictoa
 from .pinterest import Pinterest
+from .porngifpic import PornGIFPic
 from .reddit import Reddit
 from .redgifs import RedGIFs
 from .scrolller import Scrolller
@@ -47,6 +49,7 @@ PROVIDERS = {
     BELLAZON: Bellazon(),
     LISTAL: Listal(),
     BUNKR: Bunkr(),
+    PORNGIFPIC: PornGIFPic(),
     WEB: WebPage(),
 }
 

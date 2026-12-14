@@ -13,7 +13,7 @@ from imagegopher.app import ProfileName, ProviderDialog, Window
 from imagegopher.backend.browser import open_browser, paced_results
 from imagegopher.library import library
 from imagegopher.provider import (BING, BUNKR, ENABLED, FAMOUSBOARD, GOOGLE, KAGI, LISTAL, PICTOA,
-                                  REDGIFS, SCROLLLER, SITES, VIPER, YANDEX)
+                                  PORNGIFPIC, REDGIFS, SCROLLLER, SITES, VIPER, YANDEX)
 from imagegopher.provider.google import google_results
 from imagegopher.provider.registry import PROVIDERS
 from imagegopher.worker import download, visit
@@ -166,10 +166,11 @@ class ProviderTests(unittest.TestCase):
                 "forum.phun.org": "Forums",
                 "www.imagefap.com": "Links, Forums",
                 "www.pictoa.com": "Links, Forums",
-                "pinterest.com": "Search, Links, Forums, Video",
+                "pinterest.com": "Links, Forums, Video",
                 "www.redgifs.com": "Search, Links, Forums, Video",
                 "www.erome.com": "Search, Links, Forums, Video",
                 "imgur.com": "Search, Links, Forums, Video",
+                "www.porngifpic.com": "Search, Links",
                 "www.bellazon.com": "Links, Forums",
                 "www.listal.com": "Links, Forums",
                 "bunkr.cr": "Links, Forums",
@@ -501,14 +502,15 @@ class ProviderTests(unittest.TestCase):
             window.edit_provider(site)
             checkbox = window.provider_tabs[site].findChild(QCheckBox)
             self.assertEqual(checkbox.text(), "Quote queries")
-            self.assertEqual(checkbox.isChecked(), name not in (FAMOUSBOARD, PICTOA, REDGIFS, SCROLLLER, LISTAL, BUNKR))
+            self.assertEqual(checkbox.isChecked(),
+                             name not in (FAMOUSBOARD, PICTOA, REDGIFS, SCROLLLER, LISTAL, BUNKR, PORNGIFPIC))
             checkbox.click()
         window.close()
         reopened = Window()
         self.addCleanup(reopened.close)
         for site, (name, _) in reopened.catalog.items():
             self.assertEqual(reopened.provider_settings(site)["quote_queries"],
-                             name in (FAMOUSBOARD, PICTOA, REDGIFS, SCROLLLER, LISTAL, BUNKR))
+                             name in (FAMOUSBOARD, PICTOA, REDGIFS, SCROLLLER, LISTAL, BUNKR, PORNGIFPIC))
 
     def test_combined_search_preserves_origins_and_download_settings(self):
         db = library(self.root)

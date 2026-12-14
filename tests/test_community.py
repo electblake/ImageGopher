@@ -4,15 +4,45 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from gallery_dl import extractor
+from PySide6.QtGui import QImage
 
 from imagegopher.backend.browser import browser_context
 from imagegopher.backend.gallery_dl import is_gallery_list, supports_url
-from imagegopher.provider import EROME, IMGUR, REDGIFS, SITES, target
+from imagegopher.provider import EROME, IMGUR, PORNGIFPIC, REDGIFS, SITES, target
 from imagegopher.provider.registry import PROVIDERS
 
 
 class CommunityTests(unittest.TestCase):
     settings = dict(timeout=5000, quote_queries=False, index_interval=50)
+
+    def test_porngifpic_uses_native_search_and_links_to_pins(self):
+        site = "www.porngifpic.com"
+        _, url = target(PORNGIFPIC, "Emma Watson", {site: self.settings})
+        self.assertEqual(url, "https://www.porngifpic.com/search/Emma%20Watson")
+        key = "0123456789abcdef01234567"
+        media = "https://cdn.porngifpic.com/example.webp"
+        pin = dict(_id=key, slug="example-" + key, title="Example", image=media, width=640, height=480)
+        source = SITES[PORNGIFPIC] + "pin/example-" + key
+        responses = [dict(pins=[dict(pin, image=media + "?seen")], totalPages=2),
+                     dict(pins=[pin], totalPages=2)]
+        requests = []
+
+        def search(endpoint, params):
+            requests.append((endpoint, params.copy()))
+            return responses[params["pg"] - 1]
+
+        pixels = b"P6\n640 480\n255\n" + bytes(640 * 480 * 3)
+        with patch("gallery_dl.extractor.porngifpic.PorngifpicExtractor.request_json", side_effect=search), \
+             patch("imagegopher.provider.porngifpic.request_bytes", return_value=pixels) as preview:
+            rows = list(PROVIDERS[PORNGIFPIC].open(Mock(), url, {media + "?seen"}, 5000))
+        self.assertEqual(requests, [(SITES[PORNGIFPIC] + "api/pins", {"search": "Emma Watson", "pg": n})
+                                    for n in (1, 2)])
+        (metadata, thumbnail), = rows
+        self.assertEqual(metadata, (media, source, "Example", 640, 480))
+        self.assertEqual(QImage.fromData(thumbnail).size().toTuple(), (320, 240))
+        preview.assert_called_once()
+        self.assertTrue(supports_url(source))
+        self.assertTrue(supports_url(SITES[PORNGIFPIC] + "board/example-" + key))
 
     def test_redgifs_clips_and_niche_pages(self):
         provider = PROVIDERS[REDGIFS]

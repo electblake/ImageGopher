@@ -632,8 +632,7 @@ class Window(QMainWindow):
         self.heading = QLabel()
         self.select = button("Select all", self.select_all)
         self.download = button("Download", self.start_download)
-        self.send_pins = button("Send pins to Links", lambda: self.send_to_links(self.selected_pins()))
-        history = row(self.history, self.load_history, self.heading, self.select, self.send_pins, self.download)
+        history = row(self.history, self.load_history, self.heading, self.select, self.download)
         self.only_links = QCheckBox("Only links")
         self.only_links.toggled.connect(self.filter_images)
         history.insertWidget(3, self.only_links)
@@ -1459,8 +1458,6 @@ class Window(QMainWindow):
         available = sum(not item.isHidden() and bool(item.flags() & Qt.ItemIsSelectable)
                         for item in map(self.grid.item, range(count)))
         self.select.setEnabled(bool(available) and not self.busy)
-        self.send_pins.setVisible(bool(self.selected_pins()))
-        self.send_pins.setEnabled(not self.busy)
         self.all_selected = selected == available and available > 0
         self.select.setText("Clear selection" if self.all_selected else "Select all")
         folder = self.path.text()
@@ -1476,15 +1473,6 @@ class Window(QMainWindow):
             self.grid.clearSelection()
         else:
             self.grid.selectAll()
-
-    def selected_pins(self):
-        pins = {}
-        for item in self.grid.selectedItems():
-            source = item.data(Qt.UserRole + 1)
-            url = QUrl(source)
-            if url.path().startswith("/pin/") and image_domain(url.host()).startswith("pinterest."):
-                pins[source] = None
-        return list(pins)
 
     def open_source(self, item):
         QDesktopServices.openUrl(QUrl(item.data(Qt.UserRole + 1)))

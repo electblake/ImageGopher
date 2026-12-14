@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added PornGIFPic pin searches to **Search** and support for pin and board URLs in **Links**.
+
+### Removed
+
+- Removed Pinterest pin searches and the **Send pins to Links** button from **Search**. You can still find boards in **Forums** and download pins and boards in **Links**.
+
 ## [0.7.1] - 2026-12-14
 
 ### Changed
