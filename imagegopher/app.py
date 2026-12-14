@@ -455,14 +455,15 @@ class ProviderDialog(QDialog):
         for site in window.catalog:
             self.add_row(site)
         self.search.textChanged.connect(self.filter_sites)
-        self.add_web = button("Add site…", self.new_site)
-        footer = row(self.add_web)
+        self.add_all = button("Add All", lambda: self.set_all(True))
+        self.remove_all = button("Remove All", lambda: self.set_all(False))
+        footer = row(self.add_all, self.remove_all)
         footer.addStretch()
         close = button("Close", self.accept)
         footer.addWidget(close)
         layout.addLayout(footer)
-        self.add_web.setAutoDefault(False)
-        close.setAutoDefault(False)
+        for action in (self.add_all, self.remove_all, close):
+            action.setAutoDefault(False)
 
     def add_row(self, site):
         i = self.table.rowCount()
@@ -493,17 +494,9 @@ class ProviderDialog(QDialog):
             match = any(query in self.table.item(i, col).text().casefold() for col in (0, 1))
             self.table.setRowHidden(i, not match)
 
-    def new_site(self):
-        url, accepted = QInputDialog.getText(self, "Add site", "URL")
-        if accepted:
-            address = QUrl.fromUserInput(url).toString()
-            site = urlsplit(address).hostname
-            if site not in self.owner.catalog or self.owner.catalog[site][0] == WEB:
-                self.owner.save_web_site(site, address)
-            if site not in self.buttons:
-                self.add_row(site)
-                self.filter_sites(self.search.text())
-            if site not in self.owner.added_sites:
+    def set_all(self, added):
+        for site in self.buttons:
+            if (site in self.owner.added_sites) != added:
                 self.toggle(site)
 
 

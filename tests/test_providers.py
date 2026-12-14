@@ -68,6 +68,25 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(any(table.isRowHidden(r) for r in range(table.rowCount())))
         dialog.close()
 
+    def test_bulk_actions_update_all_providers_even_when_filtered(self):
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        dialog = ProviderDialog(window)
+        dialog.search.setText("google")
+        window.added_sites["kagi.com"].host.setCheckState(Qt.Checked)
+        for _ in range(2):
+            dialog.add_all.click()
+            self.assertEqual(set(window.added_sites), set(window.catalog))
+            self.assertEqual(window.sites.rowCount(), len(window.catalog))
+            self.assertEqual(window.selected_hosts(), ["kagi.com"])
+            self.assertEqual({b.text() for b in dialog.buttons.values()}, {"Remove"})
+        for _ in range(2):
+            dialog.remove_all.click()
+            self.assertEqual(window.sites.rowCount(), 0)
+            self.assertEqual(window.selected_hosts(), [])
+            self.assertEqual({b.text() for b in dialog.buttons.values()}, {"Add"})
+        self.assertEqual(dialog.search.text(), "google")
+
     def test_workflow_support_is_read_only_in_both_lists(self):
         window = Window(no_profile=True)
         self.addCleanup(window.close)
@@ -198,15 +217,14 @@ class ProviderTests(unittest.TestCase):
         window = Window()
         window.db.execute("INSERT INTO searches(provider, site, query) VALUES('Web page', 'old.org', 'https://old.org')")
         window.db.commit()
-        window.remove_site("kagi.com")
+        window.save_web_site("example.org", "https://example.org/photos")
+        ProviderDialog(window).remove_all.click()
         window.close()
         empty = Window()
         self.assertEqual(empty.sites.rowCount(), 0)
         empty.manage_providers.click()
         dialog = empty.findChild(ProviderDialog)
-        with patch("imagegopher.app.QInputDialog.getText", return_value=("https://example.org/photos", True)):
-            dialog.add_web.click()
-            dialog.add_web.click()
+        dialog.buttons["example.org"].click()
         self.assertEqual(empty.sites.rowCount(), 1)
         empty.sites.item(0, 0).setCheckState(Qt.Checked)
         dialog.close()

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Replaced **Add site…** with **Add All** and **Remove All** in Manage Image Providers. Both actions include providers hidden by the search filter.
+
 ## [0.6.0] - 2026-12-13
 
 ### Changed
