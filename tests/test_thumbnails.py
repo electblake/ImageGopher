@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from imagegopher.app import Window
-from imagegopher.worker import WebPage
+from imagegopher.provider.web import WebPage
 
 
 class ThumbnailTests(unittest.TestCase):

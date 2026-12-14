@@ -7,11 +7,15 @@ from unittest.mock import Mock, patch
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton, QSpinBox, QTabBar, QToolButton
+from PySide6.QtWidgets import QApplication, QHeaderView, QMessageBox, QPushButton, QSpinBox, QTabBar, QToolButton
 
 from imagegopher.app import ProfileName, ProviderDialog, Window
-from imagegopher.library import BING, ENABLED, GOOGLE, KAGI, SITES, YANDEX, library
-from imagegopher.worker import PROVIDERS, download, google_results, open_browser, paced_results, visit
+from imagegopher.backend.browser import open_browser, paced_results
+from imagegopher.library import library
+from imagegopher.provider import BING, ENABLED, GOOGLE, KAGI, SITES, VIPER, YANDEX
+from imagegopher.provider.google import google_results
+from imagegopher.provider.registry import PROVIDERS
+from imagegopher.worker import download, visit
 
 
 class ProviderTests(unittest.TestCase):
@@ -35,19 +39,20 @@ class ProviderTests(unittest.TestCase):
             dialog.search.setText(query)
             i, = [r for r in range(table.rowCount()) if not table.isRowHidden(r)]
             self.assertEqual(table.item(i, 0).text(), GOOGLE)
-        action = table.cellWidget(i, 2)
+        action = table.cellWidget(i, 3)
         self.assertEqual(action.text(), "Add")
         action.click()
         self.assertEqual(action.text(), "Remove")
         self.assertEqual(window.sites.rowCount(), 2)
         item = window.sites.item(1, 0)
-        self.assertEqual(item.text(), "www.google.com")
+        self.assertEqual(item.text(), "google.com")
+        self.assertEqual(item.data(Qt.UserRole), "www.google.com")
         item.setCheckState(Qt.Checked)
         self.assertEqual(window.selected_hosts(), ["www.google.com"])
         item.setCheckState(Qt.Unchecked)
         self.assertEqual(window.selected_hosts(), [])
         self.assertEqual(action.text(), "Remove")
-        window.edit_provider(item.text())
+        window.edit_provider(item.data(Qt.UserRole))
         window.tabs.currentWidget().findChild(QSpinBox).setValue(45000)
         item.setCheckState(Qt.Checked)
         action.click()
@@ -62,6 +67,126 @@ class ProviderTests(unittest.TestCase):
         dialog.search.clear()
         self.assertFalse(any(table.isRowHidden(r) for r in range(table.rowCount())))
         dialog.close()
+
+    def test_workflow_support_is_read_only_in_both_lists(self):
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        window.save_web_site("example.org", "https://example.org/photos")
+        dialog = ProviderDialog(window)
+        for i in range(dialog.table.rowCount()):
+            site = dialog.table.item(i, 1).text()
+            if site not in window.added_sites:
+                dialog.buttons[site].click()
+            initials, workflows = {
+                "www.flickr.com": ("S L G", "Search, Links, Galleries"),
+                "viper.to": ("L G", "Links, Galleries"),
+            }.get(site, ("S", "Search"))
+            row = window.added_sites[site].host.row()
+            details = f"{window.catalog[site][0]}\n{site}\nSupports: {workflows}"
+            self.assertEqual(dialog.buttons[site].toolTip(), details)
+            for table, index in ((dialog.table, i), (window.sites, row)):
+                for column in range(3):
+                    self.assertEqual(table.item(index, column).toolTip(), details)
+                item = table.item(index, 2)
+                self.assertEqual(item.text(), initials)
+                self.assertEqual(item.data(Qt.AccessibleTextRole), workflows)
+                self.assertFalse(item.flags() & (Qt.ItemIsEditable | Qt.ItemIsUserCheckable))
+        host = window.added_sites["viper.to"].host
+        self.assertTrue(host.flags() & Qt.ItemIsUserCheckable)
+        host.setCheckState(Qt.Checked)
+        self.assertNotIn("viper.to", window.selected_hosts())
+        self.assertEqual(window.provider.findData("viper.to"), -1)
+
+    def test_link_warning_combines_new_and_disabled_providers(self):
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        tab = window.links
+        window.add_site("viper.to")
+        tab.input.setPlainText("https://www.google.com/images\nhttps://viper.to.example.org/")
+        self.assertTrue(tab.provider_warning.isHidden())
+        tab.input.appendPlainText("https://viper.to/threads/123\nhttps://flickr.com/photos/user/")
+        self.assertFalse(tab.provider_warning.isHidden())
+        self.assertIn("viper.to", tab.provider_message.text())
+        self.assertIn("www.flickr.com", tab.provider_message.text())
+        self.assertNotIn("www.flickr.com", window.added_sites)
+        self.assertEqual(window.added_sites["viper.to"].host.checkState(), Qt.Unchecked)
+        tab.enable_providers.click()
+        self.assertTrue(tab.provider_warning.isHidden())
+        self.assertEqual(window.sites.rowCount(), 3)
+        self.assertEqual(window.added_sites["viper.to"].host.checkState(), Qt.Checked)
+        self.assertIn("www.flickr.com", window.selected_hosts())
+        tab.input.appendPlainText("https://viper.to/threads/456")
+        self.assertTrue(tab.provider_warning.isHidden())
+        window.remove_site("viper.to")
+        tab.input.appendPlainText("https://viper.to/threads/789")
+        self.assertFalse(tab.provider_warning.isHidden())
+
+    def test_remember_link_providers_requires_confirmation_and_survives_restart(self):
+        self.enterContext(patch("imagegopher.app.ROOT", self.root))
+        self.enterContext(patch("imagegopher.app.user_config_path", return_value=self.root))
+        window = Window()
+        self.addCleanup(window.close)
+        tab = window.links
+        tab.input.setPlainText("https://viper.to/threads/123")
+        tab.auto_enable.setChecked(True)
+        dismiss, = [b for b in tab.provider_warning.findChildren(QPushButton) if b.text() == "Dismiss"]
+        dismiss.click()
+        self.assertTrue(tab.provider_warning.isHidden())
+        self.assertFalse(tab.auto_enable.isChecked())
+        self.assertNotIn("viper.to", window.added_sites)
+        tab.input.setPlainText("https://viper.to/threads/456")
+        self.assertFalse(tab.provider_warning.isHidden())
+        tab.auto_enable.setChecked(True)
+        tab.enable_providers.click()
+        window.settings.sync()
+        reopened = Window()
+        self.addCleanup(reopened.close)
+        host = reopened.added_sites["viper.to"].host
+        self.assertEqual(host.checkState(), Qt.Checked)
+        host.setCheckState(Qt.Unchecked)
+        reopened.links.input.setPlainText("https://viper.to/threads/789\nhttps://www.flickr.com/photos/user/")
+        self.assertTrue(reopened.links.provider_warning.isHidden())
+        self.assertEqual(host.checkState(), Qt.Checked)
+        self.assertIn("www.flickr.com", reopened.selected_hosts())
+
+    def test_links_checkbox_persists_and_controls_scans(self):
+        self.enterContext(patch("imagegopher.app.ROOT", self.root))
+        self.enterContext(patch("imagegopher.app.user_config_path", return_value=self.root))
+        window = Window()
+        self.assertEqual(window.providers_dock.windowTitle(), "Providers")
+        self.assertEqual(window.sites.horizontalHeaderItem(1).text(), "Last")
+        header = window.sites.horizontalHeader()
+        window.providers_dock.setFixedWidth(500)
+        window.show()
+        self.app.processEvents()
+        for i in range(3):
+            self.assertEqual(header.sectionResizeMode(i), QHeaderView.Interactive)
+            header.resizeSection(i, 110 + i)
+        window.add_site("viper.to")
+        host = window.added_sites["viper.to"].host
+        self.assertEqual(host.checkState(), Qt.Unchecked)
+        host.setCheckState(Qt.Checked)
+        for width in (600, 450):
+            window.providers_dock.setFixedWidth(width)
+            self.app.processEvents()
+            self.assertEqual([header.sectionSize(i) for i in range(2)], [110, 111])
+            self.assertEqual(header.length(), window.sites.viewport().width())
+        window.close()
+        window = Window()
+        self.addCleanup(window.close)
+        host = window.added_sites["viper.to"].host
+        self.assertEqual(host.checkState(), Qt.Checked)
+        window.links.input.setPlainText("https://viper.to/threads/12345-title")
+        with patch.object(window, "start") as start:
+            window.links.scan.click()
+            self.assertEqual(start.call_args.kwargs["providers"], [VIPER])
+            host.setCheckState(Qt.Unchecked)
+            window.links.scan.click()
+            self.assertEqual(start.call_args.kwargs["providers"], [])
+            host.setCheckState(Qt.Checked)
+            window.remove_site("viper.to")
+            window.links.scan.click()
+            self.assertEqual(start.call_args.kwargs["providers"], [])
 
     def test_empty_selection_and_custom_site_persist_independently_of_history(self):
         self.enterContext(patch("imagegopher.app.ROOT", self.root))
@@ -171,12 +296,12 @@ class ProviderTests(unittest.TestCase):
         window = Window()
         window.add_site("www.google.com")
         site = window.sites.item(0, 0).text()
-        other = window.sites.item(1, 0).text()
+        other = window.sites.item(1, 0).data(Qt.UserRole)
         self.assertEqual(window.sites.item(0, 1).text(), "Never")
         with patch.object(window, "process") as process:
             process.canReadLine.side_effect = [True, True, False]
-            process.readLine.side_effect = [json.dumps(["provider", host]).encode() for host in (site, other)]
-            window.events()
+            process.readLine.side_effect = [json.dumps(["provider_complete", host]).encode() for host in (site, other)]
+            window.events(process)
         self.assertEqual(window.sites.item(0, 1).text(), "0 days ago")
         window.close()
         with patch("imagegopher.app.date", wraps=date) as calendar:
@@ -192,6 +317,20 @@ class ProviderTests(unittest.TestCase):
             reset.click()
             self.assertEqual(reopened.sites.item(0, 1).text(), "Never")
             self.assertEqual(reopened.sites.item(1, 1).text(), "2 days ago")
+
+    def test_double_click_provider_opens_and_reuses_settings_tab(self):
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        window.show()
+        self.app.processEvents()
+        table = window.sites
+        for column in (0, 1, 2):
+            window.tabs.setCurrentIndex(0)
+            pos = table.visualItemRect(table.item(0, column)).center()
+            QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=pos)
+            QTest.mouseDClick(table.viewport(), Qt.LeftButton, pos=pos)
+            self.assertIs(window.tabs.currentWidget(), window.provider_tabs["kagi.com"])
+            self.assertEqual(window.tabs.count(), 4)
 
     def test_provider_menu_and_tab_open_profile_at_provider_homepage(self):
         self.enterContext(patch("imagegopher.app.ROOT", self.root))
@@ -209,7 +348,7 @@ class ProviderTests(unittest.TestCase):
 
         with patch.object(window, "start") as start:
             profile = str(window.profiles.profile)
-            item, = window.sites.findItems("www.google.com", Qt.MatchExactly)
+            item, = window.sites.findItems("google.com", Qt.MatchExactly)
             QTimer.singleShot(0, choose_chrome)
             window.provider_menu(window.sites.visualItemRect(item).center())
             start.assert_called_once_with(action="browser", url=SITES[GOOGLE], profile=profile)
@@ -225,7 +364,7 @@ class ProviderTests(unittest.TestCase):
             sessions.itemWidget(sessions.item(0)).findChild(QPushButton).click()
             start.assert_called_with(action="browser", url="about:blank", profile=profile)
 
-        with patch("imagegopher.worker.subprocess.run") as run:
+        with patch("imagegopher.backend.browser.subprocess.run") as run:
             open_browser(window.profiles.profile, SITES[GOOGLE])
             args = run.call_args.args[0]
             self.assertIn(f"--user-data-dir={profile}", args)
@@ -240,7 +379,7 @@ class ProviderTests(unittest.TestCase):
         with patch.object(window, "start") as start:
             for provider, host in [(BING, "www.bing.com"), (YANDEX, "yandex.com")]:
                 window.add_site(host)
-                item, = window.sites.findItems(host, Qt.MatchExactly)
+                item, = window.sites.findItems(host.removeprefix("www."), Qt.MatchExactly)
                 item.setCheckState(Qt.Checked)
                 window.provider.setCurrentIndex(window.provider.findData(host))
                 self.assertEqual(window.provider.currentText(), provider)
@@ -258,17 +397,17 @@ class ProviderTests(unittest.TestCase):
                     "yandex.com": dict(timeout=9000, index_interval=0, download_interval=700)}
         shared = (("https://cdn.example/a.jpg", "https://a.example/photo", "a", 900, 600), b"a")
         unique = (("https://cdn.example/b.jpg", "https://b.example/photo", "b", 800, 600), b"b")
-        with (patch("imagegopher.worker.browser_context") as browser,
+        with (patch("imagegopher.backend.browser.browser_context") as browser,
               patch("imagegopher.worker.emit"),
               patch.object(PROVIDERS[BING], "open", return_value=[shared]) as bing,
               patch.object(PROVIDERS[YANDEX], "open", return_value=[shared, unique]) as yandex,
               patch("imagegopher.worker.run_downloads") as run):
             query = "red & blue"
-            context = browser.return_value
+            context = browser.return_value.__enter__.return_value
             page = context.pages[0]
             cdp = context.new_cdp_session.return_value
             cdp.send.return_value = {"windowId": 42}
-            visit(None, self.root, db, [(BING, query), (YANDEX, query)], query, 1, settings)
+            visit(self.root, db, [(BING, query), (YANDEX, query)], query, 1, settings)
             context.new_cdp_session.assert_called_once_with(page)
             cdp.send.assert_called_with("Browser.setWindowBounds", {
                 "windowId": 42, "bounds": {"windowState": "minimized"},
@@ -277,7 +416,7 @@ class ProviderTests(unittest.TestCase):
             page.bring_to_front.assert_not_called()
             self.assertEqual(bing.call_args.args[1], "https://www.bing.com/images/search?q=%22red+%26+blue%22")
             self.assertEqual(yandex.call_args.args[1], "https://yandex.com/images/search?text=%22red+%26+blue%22")
-            download(None, self.root, db, 1, [1, 2], self.root, "{site}", settings, 2, 1)
+            download(self.root, db, 1, [1, 2], self.root, "{site}", settings, 2, 1, resolve_conflicts=True)
         origins = db.execute("SELECT provider,site FROM image_origins ORDER BY image_id")
         self.assertEqual([tuple(row) for row in origins], [(BING, "www.bing.com"), (YANDEX, "yandex.com")])
         jobs = run.call_args.args[1]
@@ -293,9 +432,15 @@ class ProviderTests(unittest.TestCase):
         window.add_site("www.google.com")
         tabs = window.tabs
         bar = tabs.tabBar()
-        for i in range(2):
-            for side in QTabBar.ButtonPosition:
-                self.assertIsNone(bar.tabButton(i, side))
+        self.assertEqual(tabs.count(), 3)
+        self.assertTrue(tabs.isMovable())
+        self.assertEqual(tabs.tabText(0), "Search")
+        self.assertEqual(tabs.tabText(1), "Links")
+        self.assertEqual(tabs.tabText(2), "Galleries")
+        for side in QTabBar.ButtonPosition:
+            self.assertIsNone(bar.tabButton(0, side))
+            self.assertIsNone(bar.tabButton(1, side))
+            self.assertIsNone(bar.tabButton(2, side))
         window.edit_provider("kagi.com")
         fields = tabs.currentWidget().findChildren(QSpinBox)
         for field, value in zip(fields, [45000, 250, 1000], strict=True):
@@ -303,11 +448,11 @@ class ProviderTests(unittest.TestCase):
         window.edit_provider("www.google.com")
         self.assertEqual(tabs.currentWidget().findChild(QSpinBox).value(), 120000)
         window.edit_provider("kagi.com")
-        self.assertEqual(tabs.count(), 4)
+        self.assertEqual(tabs.count(), 5)
         close, = [bar.tabButton(tabs.currentIndex(), side) for side in QTabBar.ButtonPosition
                   if bar.tabButton(tabs.currentIndex(), side)]
         close.click()
-        self.assertEqual(tabs.count(), 3)
+        self.assertEqual(tabs.count(), 4)
         window.edit_provider("kagi.com")
         self.assertEqual([f.value() for f in tabs.currentWidget().findChildren(QSpinBox)],
                          [45000, 250, 1000])
@@ -317,6 +462,42 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(settings["kagi.com"], dict(timeout=45000, index_interval=250,
                                                    download_interval=1000))
         self.assertEqual(settings["www.google.com"]["index_interval"], 0)
+
+    def test_google_verification_dialog_targets_search_browser_and_closes(self):
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        dialog = window.google_verification
+        process = Mock()
+        process.canReadLine.side_effect = [True, False, True, False]
+        process.readLine.side_effect = [b'["google_verification", 456]', b'["google_verified"]']
+        window.events(process)
+        self.assertTrue(dialog.isVisible())
+        with patch("imagegopher.app.foreground_chrome") as foreground:
+            dialog.show_chrome.click()
+            foreground.assert_called_once_with(456)
+        self.assertTrue(dialog.isVisible())
+        window.events(process)
+        self.assertFalse(dialog.isVisible())
+
+    def test_google_verification_events_only_for_prompt(self):
+        db = library(self.root)
+        self.addCleanup(db.close)
+        settings = {"www.google.com": dict(timeout=6000, index_interval=0)}
+        with (patch("imagegopher.backend.browser.search_page") as search,
+              patch("imagegopher.backend.browser.browser_pid", return_value=456),
+              patch("imagegopher.worker.emit") as emit,
+              patch("imagegopher.provider.google.google_results", return_value=[])):
+            page = search.return_value.__enter__.return_value
+            page.url = "https://www.google.com/sorry/index"
+            visit(self.root, db, [(GOOGLE, "red")], "red", 1, settings)
+            emit.assert_any_call("google_verification", 456)
+            page.locator.return_value.first.wait_for.assert_called_once_with(state="visible")
+            emit.assert_any_call("google_verified")
+            emit.reset_mock()
+            page.url = "https://www.google.com/search?q=red"
+            page.locator.return_value.first.is_visible.return_value = True
+            visit(self.root, db, [(GOOGLE, "red")], "red", 1, settings)
+            self.assertFalse(any(call.args[0].startswith("google_") for call in emit.call_args_list))
 
     def test_google_reads_metadata_after_verification_navigation_loads(self):
         page = Mock()
@@ -364,12 +545,12 @@ class ProviderTests(unittest.TestCase):
             nonlocal now
             now += seconds
 
-        with (patch("imagegopher.worker.browser_context"),
-              patch("imagegopher.worker.sync_playwright") as playwright,
+        with (patch("imagegopher.backend.browser.browser_context"),
+              patch("imagegopher.backend.browser.sync_playwright") as playwright,
               patch("imagegopher.worker.emit"), patch("imagegopher.worker.sleep", side_effect=advance) as sleep,
               patch("imagegopher.worker.monotonic", side_effect=lambda: now)):
             get = playwright.return_value.__enter__.return_value.request.new_context.return_value.get
             get.return_value.body.return_value = b"GIF89a" + bytes(40)
-            download(None, self.root, db, 1, [1, 2, 3], self.root, "{query}", settings, 3, 1)
+            download(self.root, db, 1, [1, 2, 3], self.root, "{query}", settings, 3, 1, resolve_conflicts=True)
         self.assertEqual([call.kwargs["timeout"] for call in get.call_args_list], [5000, 8000, 5000])
         sleep.assert_called_once_with(1.5)

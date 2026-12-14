@@ -2,7 +2,7 @@
 import json
 from urllib.parse import parse_qs, urljoin, urlsplit
 
-from .provider_utils import request_bytes
+from ..backend.browser import Provider, request_bytes
 
 
 def bing_results(page, url, seen, timeout):
@@ -27,3 +27,8 @@ def bing_results(page, url, seen, timeout):
         if not next_url:
             return
         url = urljoin(page.url, next_url)
+
+
+class Bing(Provider):
+    source_referer = True
+    open = staticmethod(bing_results)

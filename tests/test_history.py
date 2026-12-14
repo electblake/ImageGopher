@@ -4,10 +4,12 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
 from imagegopher.app import Window
-from imagegopher.library import ENABLED, library
+from imagegopher.library import library
+from imagegopher.provider import ENABLED
 
 
 class HistoryTests(unittest.TestCase):
@@ -54,6 +56,96 @@ class HistoryTests(unittest.TestCase):
             self.assertAlmostEqual(left.geometry().center().y(), right.geometry().center().y(), delta=1)
         self.assertLess(cells[-1].geometry().right(), rows.viewport().width())
 
+    def test_limit_per_site_persists_across_restarts(self):
+        self.assertEqual(self.window.limit.value(), 500)
+        self.window.limit.setValue(125)
+        self.window.settings.sync()
+        reopened = Window()
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.limit.value(), 125)
+
+    def test_query_typeahead_shares_recent_strings_across_tabs_and_restarts(self):
+        window = self.window
+        self.assertEqual(window.links.query.completer().model().stringList()[0], "21")
+        with patch.object(window, "start"):
+            window.query.setText("  Summer sky  ")
+            window.start_visit()
+            window.links.query.setText("Summer lake")
+            window.start_download_links(["https://example.org/photo.jpg"])
+            window.start_visit()
+            window.links.query.setText("  ")
+            window.start_download_links(["https://example.org/photo.jpg"])
+        window.history_limit.setValue(2)
+        window.settings.sync()
+        reopened = Window()
+        self.addCleanup(reopened.close)
+        reopened.show()
+        for index, field in enumerate((reopened.query, reopened.links.query)):
+            reopened.tabs.setCurrentIndex(index)
+            field.setFocus()
+            self.app.processEvents()
+            completer = field.completer()
+            QTest.keyClicks(field, "suM")
+            self.assertEqual(completer.completionCount(), 2)
+            self.assertEqual(completer.currentCompletion(), "Summer sky")
+            QTest.keyClicks(field, "mer l")
+            self.assertEqual(completer.currentCompletion(), "Summer lake")
+            self.assertTrue(completer.popup().isVisible())
+            QTest.keyClick(completer.popup(), Qt.Key_Down)
+            QTest.keyClick(completer.popup(), Qt.Key_Return)
+            self.assertEqual(field.text(), "Summer lake")
+        self.assertEqual(reopened.history.currentIndex(), -1)
+        reopened.tabs.setCurrentWidget(reopened.search_tab)
+        reopened.clear_history.click()
+        self.assertEqual(reopened.query_history.rowCount(), 0)
+
+    def test_filter_matches_substrings_and_keeps_row_actions(self):
+        window = self.window
+        rows = window.history_list
+        window.add_search(dict(id=22, query="Summer Sky", provider="Kagi Images", created="2025-01-01"))
+        window.history_filter.setText("MER s")
+        self.assertFalse(rows.item(0).isHidden())
+        self.assertTrue(rows.item(1).isHidden())
+        window.history_filter.clear()
+        self.assertFalse(rows.item(1).isHidden())
+        entry = rows.itemWidget(rows.item(1))
+        self.assertEqual(entry.findChild(QLabel, "results").text(), "1")
+        self.assertTrue(rows.itemWidget(rows.item(0)).findChild(QLabel, "age").text().endswith(" ago"))
+        window.history_filter.setText("20")
+        self.row_buttons(2)[0].click()
+        self.assertEqual(window.search, 20)
+
+    def test_scan_survives_restart_and_history_is_separate(self):
+        window = self.window
+        links = window.links
+        links.input.setPlainText("https://example.org/page")
+        links.query.setText("Winter")
+        urls = ["https://example.org/1.jpg", "https://imx.to/i/abc"]
+        links.show_scanned(urls)
+        window.save_scan("scanned", urls)
+        window.history_limit.setValue(1)
+        window.settings.sync()
+        reopened = Window()
+        self.addCleanup(reopened.close)
+        reopened.tabs.setCurrentWidget(reopened.links)
+        rows = reopened.history_list
+        self.assertEqual(rows.count(), 1)
+        with patch.object(reopened, "start") as start:
+            rows.itemWidget(rows.item(0)).findChildren(QPushButton)[0].click()
+            start.assert_not_called()
+        self.assertEqual(reopened.links.query.text(), "Winter")
+        self.assertEqual(reopened.links.inputs, links.inputs)
+        self.assertEqual(reopened.links.selected(), urls)
+        reopened.links.host_filters["imx.to"].click()
+        self.assertEqual(reopened.links.selected(), urls[:1])
+        reopened.clear_history.click()
+        self.assertEqual(rows.count(), 0)
+        reopened.tabs.setCurrentWidget(reopened.search_tab)
+        self.assertEqual(rows.count(), 1)
+        reopened.sites.item(0, 0).setCheckState(Qt.Unchecked)
+        reopened.load_search(0)
+        self.assertEqual(reopened.grid.count(), 1)
+
     def test_history_selection_waits_for_load(self):
         window = self.window
         self.assertEqual(window.history.currentIndex(), -1)
@@ -78,9 +170,11 @@ class HistoryTests(unittest.TestCase):
     def test_dock_load_and_delete_track_loaded_and_pending_searches(self):
         window = self.window
         self.assertEqual(window.history_list.count(), 20)
-        window.tabs.setCurrentIndex(1)
+        window.edit_provider("kagi.com")
+        self.assertIs(window.tabs.currentWidget(), window.provider_tabs["kagi.com"])
+        window.tabs.tabBar().moveTab(0, 2)
         self.row_buttons(1)[0].click()
-        self.assertEqual(window.tabs.currentIndex(), 0)
+        self.assertIs(window.tabs.currentWidget(), window.search_tab)
         self.assertEqual(window.history.currentData(), 20)
         self.assertEqual(window.query.text(), "20")
         window.history.setCurrentIndex(0)

@@ -3,3 +3,6 @@ gallery-dl = "latest"
 powershell = "7"
 python = "3.12"
 uv = "latest"
+
+[env]
+UV_LINK_MODE="copy"

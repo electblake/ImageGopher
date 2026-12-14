@@ -3,7 +3,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, Mock, patch
 
-from imagegopher.library import DUCK, ENABLED, library
+from imagegopher.library import library
+from imagegopher.provider import DUCK, ENABLED
 from imagegopher.worker import download, visit
 
 
@@ -13,10 +14,10 @@ class DuckDuckGoTests(unittest.TestCase):
         self.db = library(self.root)
         self.addCleanup(self.db.close)
         self.settings = {"duckduckgo.com": dict(timeout=9000, index_interval=25, download_interval=750)}
-        self.browser = self.enterContext(patch("imagegopher.worker.browser_context"))
+        self.browser = self.enterContext(patch("imagegopher.backend.browser.browser_context"))
         self.emit = self.enterContext(patch("imagegopher.worker.emit"))
         self.page = MagicMock(url="https://duckduckgo.com/?q=flowers")
-        self.browser.return_value.pages = [self.page]
+        self.browser.return_value.__enter__.return_value.pages = [self.page]
 
     def test_automatic_index_waits_for_results_and_pages_to_limit(self):
         page = self.page
@@ -32,8 +33,8 @@ class DuckDuckGoTests(unittest.TestCase):
         for response, body in zip(responses, [b"flower", b"rose"]):
             response.body.return_value = body
         page.request.get.side_effect = responses
-        visit(None, self.root, self.db, [(DUCK, "flowers")], "flowers", 2, self.settings)
-        self.browser.assert_called_once_with(None, self.root, headless=False)
+        visit(self.root, self.db, [(DUCK, "flowers")], "flowers", 2, self.settings)
+        self.browser.assert_called_once_with(self.root, headless=False)
         predicate, = page.expect_response.call_args.args
         self.assertFalse(predicate(Mock(url="https://duckduckgo.com/i.js", status=202)))
         self.assertTrue(predicate(Mock(url="https://duckduckgo.com/i.js?q=flowers", status=200)))
@@ -57,10 +58,10 @@ class DuckDuckGoTests(unittest.TestCase):
         self.db.execute("""INSERT INTO images(id,search_id,url,source,preview)
                          VALUES(1,1,'https://cdn.example/flower.jpg','https://example.org/post',X'01')""")
         self.db.execute("INSERT INTO image_origins VALUES(1,?,'duckduckgo.com')", (DUCK,))
-        with patch("imagegopher.worker.sync_playwright") as playwright:
+        with patch("imagegopher.backend.browser.sync_playwright") as playwright:
             get = playwright.return_value.__enter__.return_value.request.new_context.return_value.get
             get.return_value.body.return_value = b"GIF89a" + bytes(40)
-            download(None, self.root, self.db, 1, [1], self.root, "{site}", self.settings, 1, 1)
+            download(self.root, self.db, 1, [1], self.root, "{site}", self.settings, 1, 1, resolve_conflicts=True)
         self.assertEqual(get.call_args.args, ("https://cdn.example/flower.jpg",))
         self.assertEqual(get.call_args.kwargs["headers"]["Referer"], "https://example.org/")
         self.assertEqual(get.call_args.kwargs["timeout"], 9000)

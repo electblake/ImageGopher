@@ -4,7 +4,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from imagegopher.library import BING, library, target
+from imagegopher.library import library
+from imagegopher.provider import BING, target
 from imagegopher.worker import download, visit
 
 
@@ -19,12 +20,12 @@ class BingTests(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.db = library(self.root)
         self.addCleanup(self.db.close)
-        self.browser = self.enterContext(patch("imagegopher.worker.browser_context"))
+        self.browser = self.enterContext(patch("imagegopher.backend.browser.browser_context"))
         self.emit = self.enterContext(patch("imagegopher.worker.emit"))
         self.site, self.url = target(BING, "flowers")
         self.settings = {self.site: dict(timeout=9000, index_interval=0, download_interval=750)}
         self.page = Mock(url=self.url)
-        self.browser.return_value.pages = [self.page]
+        self.browser.return_value.__enter__.return_value.pages = [self.page]
         self.grid = self.page.locator.return_value.first
         self.tiles = self.grid.locator.return_value.evaluate_all
         self.page.request.get.return_value.body.return_value = b"preview"
@@ -32,9 +33,9 @@ class BingTests(unittest.TestCase):
     def test_pagination_deduplication_and_original_download(self):
         self.grid.get_attribute.side_effect = ["/images/async?first=2", ""]
         self.tiles.side_effect = [[tile(1)], [tile(1), tile(2)]]
-        visit(None, self.root, self.db, [(BING, "flowers")], "flowers", 5, self.settings)
-        self.browser.assert_called_once_with(None, self.root, headless=True)
-        self.browser.return_value.new_cdp_session.assert_not_called()
+        visit(self.root, self.db, [(BING, "flowers")], "flowers", 5, self.settings)
+        self.browser.assert_called_once_with(self.root, headless=True)
+        self.browser.return_value.__enter__.return_value.new_cdp_session.assert_not_called()
         self.assertEqual([c.args[0] for c in self.page.goto.call_args_list],
                          ["https://www.bing.com/images/search?q=%22flowers%22",
                           "https://www.bing.com/images/async?first=2"])
@@ -46,8 +47,8 @@ class BingTests(unittest.TestCase):
         self.assertEqual((row["title"], row["width"], row["height"], row["preview"]),
                          ("Flower 2", 1280, 720, b"preview"))
         with patch("imagegopher.worker.run_downloads") as run:
-            download(None, self.root, self.db, row["search_id"], [2], self.root,
-                     "{site}", self.settings, 1, 1)
+            download(self.root, self.db, row["search_id"], [2], self.root,
+                     "{site}", self.settings, 1, 1, resolve_conflicts=True)
         job, = run.call_args.args[1]
         self.assertEqual(job.url, "https://cdn.example/2.jpg")
         self.assertEqual(job.headers["Referer"], "https://example.org/")
@@ -57,7 +58,7 @@ class BingTests(unittest.TestCase):
     def test_limit_stops_before_next_page(self):
         self.grid.get_attribute.return_value = "/images/async?first=3"
         self.tiles.return_value = [tile(1), tile(2)]
-        visit(None, self.root, self.db, [(BING, "flowers")], "flowers", 1, self.settings)
+        visit(self.root, self.db, [(BING, "flowers")], "flowers", 1, self.settings)
         self.page.goto.assert_called_once_with(self.url, wait_until="domcontentloaded")
         self.page.request.get.assert_called_once_with("https://ts1.mm.bing.net/th?id=1",
                                                       fail_on_status_code=True, timeout=9000)

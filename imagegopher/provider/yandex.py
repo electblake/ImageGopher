@@ -1,7 +1,7 @@
 import json
 from urllib.parse import urljoin
 
-from .provider_utils import request_bytes
+from ..backend.browser import Provider, request_bytes
 
 
 def yandex_results(page, url, seen, timeout):
@@ -22,3 +22,9 @@ def yandex_results(page, url, seen, timeout):
         if results["loadNextState"] == "finished":
             return
         url = urljoin(page.url, results["navi"]["next"])
+
+
+class Yandex(Provider):
+    visible = True
+    source_referer = True
+    open = staticmethod(yandex_results)

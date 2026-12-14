@@ -1,4 +1,4 @@
-<img src="assets/ImageGopher-stacked.png" alt="ImageGopher logo" width="600" style="max-width: 100%; height: auto;">
+<img src="assets/ImageGopher-stacked.png" alt="ImageGopher" width="480" style="max-width: 100%; height: auto;">
 
 # ImageGopher
 

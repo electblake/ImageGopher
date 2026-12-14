@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added gallery and link scanning, with controls to send gallery results to Links, check URLs, and filter images by domain.
+- Added a searchable provider list that remembers selections and shows which workflows each provider supports.
+- Added per-host download limits, filename cleanup options, and progress updates for individual gallery files.
+- Added separate, searchable histories for each tab and shared recent query suggestions across tabs.
+- Added a prompt to bring Chrome to the foreground when Google requires verification.
+
+### Fixed
+
+- Kept partial search results available for download when a later page timed out or a provider failed.
+
 ## [0.4.0] - 2026-12-13
 
 ### Added

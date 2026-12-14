@@ -10,6 +10,8 @@ dependencies = [
     "qt-themes>=0.4.1",
     "superqt>=0.7",
     "tqdm>=4.67",
+    "tldextract>=5.3,<6",
+    "filelock>=4.5,<5",
 ]
 
 [project.gui-scripts]

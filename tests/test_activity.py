@@ -6,9 +6,10 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QListWidgetItem
+from PySide6.QtWidgets import QApplication, QGroupBox, QListWidgetItem
 
 from imagegopher.app import Window
+from imagegopher.worker import main
 
 
 class ActivityTests(unittest.TestCase):
@@ -27,7 +28,7 @@ class ActivityTests(unittest.TestCase):
     def event(self, *values):
         self.process.canReadLine.side_effect = [True, False]
         self.process.readLine.return_value = json.dumps(values).encode()
-        self.window.events()
+        self.window.events(self.process)
 
     def test_activity_follows_logs_and_search_without_known_total(self):
         w = self.window
@@ -42,6 +43,52 @@ class ActivityTests(unittest.TestCase):
         self.assertTrue(w.progress.isHidden())
         self.assertIn("Indexed 0 images", w.output.toPlainText())
 
+    def test_failed_visit_keeps_results_and_marks_only_active_provider(self):
+        w = self.window
+        hosts = ["kagi.com", "yandex.com", "www.bing.com"]
+        for site in hosts:
+            if site not in w.added_sites:
+                w.add_site(site)
+            w.added_sites[site].host.setCheckState(Qt.Checked)
+        w.provider.setCurrentIndex(0)
+        w.start_visit()
+        self.event("provider", hosts[0])
+        w.db.execute("INSERT INTO searches VALUES(1,'Enabled providers','roses','','2026-12-13')")
+        w.db.execute("INSERT INTO images(id,search_id,url,title,preview,width,height) "
+                     "VALUES(1,1,'https://example.org/a.jpg','a',X'01',10,10)")
+        w.db.commit()
+        self.event("search", 1)
+        self.event("image", 1)
+        self.event("provider_complete", hosts[0])
+        self.event("provider", hosts[1])
+        self.event("document_status", 200)
+        w.finished(1)
+        w.refresh_last_used()
+        self.assertEqual([w.added_sites[s].last_used.text() for s in hosts],
+                         ["0 days ago", "failing", "Never"])
+        self.assertIn("Not searched: www.bing.com", w.output.toPlainText())
+        self.assertEqual(w.grid.count(), 1)
+        self.assertTrue(w.select.isEnabled())
+        self.assertIn("1 indexed", w.status.text())
+        w.start_visit()
+        self.event("provider", hosts[1])
+        self.event("provider_complete", hosts[1])
+        w.finished(0)
+        self.assertEqual(w.added_sites[hosts[1]].last_used.text(), "0 days ago")
+
+    def test_http_and_manual_stop_do_not_mark_provider_failing(self):
+        w = self.window
+        site = "kagi.com"
+        w.added_sites[site].host.setCheckState(Qt.Checked)
+        for status in (401, 404, 200):
+            w.start_visit()
+            self.event("provider", site)
+            self.event("document_status", status)
+            if status == 200:
+                w.stop_job()
+            w.finished(1)
+            self.assertNotEqual(w.added_sites[site].last_used.text(), "failing")
+
     def test_download_counts_saved_and_skipped(self):
         w = self.window
         w.total = 2
@@ -49,6 +96,7 @@ class ActivityTests(unittest.TestCase):
         w.pending = {1: QListWidgetItem(), 2: QListWidgetItem()}
         w.start(action="download")
         job = json.loads(self.process.write.call_args.args[0])
+        self.assertTrue(job["resolve_conflicts"])
         self.assertEqual((job["threads"], job["threads_per_host"]), (3, 1))
         self.assertEqual(w.progress.maximum(), 2)
         self.event("saved", 2, "image.jpg")
@@ -63,7 +111,64 @@ class ActivityTests(unittest.TestCase):
         self.assertIn("2/2", w.output.toPlainText())
         self.assertIn("Skipped 1", w.output.toPlainText())
 
+    def test_download_from_partial_search_reaches_worker_and_keeps_pending_selection(self):
+        w = self.window
+        w.db.execute("INSERT INTO searches(provider,query,site) VALUES('Enabled providers','roses','')")
+        w.db.execute("INSERT INTO images(id,search_id,url,source,title,preview,width,height) "
+                     "VALUES(1,1,'https://example.org/a.jpg','https://example.org','a',X'01',10,10)")
+        w.db.execute("INSERT INTO image_origins VALUES(1,'Yandex Images','yandex.com')")
+        w.db.commit()
+        w.search = 1
+        w.result_web = False
+        w.add_image(w.db.execute("SELECT * FROM images").fetchone())
+        w.grid.selectAll()
+        w.path.setText(str(w.root))
+        w.folder_format.setText("{site}")
+        w.resolve_conflicts.setChecked(False)
+        w.start_download()
+        with (patch("builtins.input", return_value=self.process.write.call_args.args[0]),
+              patch("imagegopher.worker.browser.storage_state"),
+              patch("imagegopher.worker.emit"), patch("imagegopher.worker.run_downloads") as run):
+            main()
+        job, = run.call_args.args[1]
+        self.assertFalse(job.resolve_conflicts)
+        w.finished(1)
+        self.assertIn("1 pending", w.status.text())
+        self.assertEqual(w.grid.selectedItems(), [w.grid.item(0)])
+
+    def test_gallery_file_progress_updates_before_a_link_finishes(self):
+        w = self.window
+        w.path.setText(str(w.root))
+        w.folder_format.setText("{site}")
+        url = "https://example.org/gallery"
+        w.start_download_links([url])
+        self.event("link_start", url)
+        self.event("file_saved", "one.jpg")
+        self.event("file_skipped", "two.jpg")
+        self.event("file_start", "three.jpg")
+        self.event("file_progress", 2097152, 1048576, 524288)
+        w.refresh_link_progress()
+        self.assertEqual(w.progress.value(), 0)
+        self.assertIn("1 saved · 1 skipped", w.progress_text.text())
+        self.assertIn("50%", w.link_activity.item(0).text())
+        self.assertIn("512 KiB/s · three.jpg", w.link_activity.item(0).text())
+        self.event("file_saved", "three.jpg")
+        self.event("link_complete", 1, url, 0)
+        w.worker_finished(0)
+        self.assertIn("2 files saved · 1 skipped", w.status.text())
+        self.assertFalse(w.link_timer.isActive())
+
     def test_download_settings_persist_and_reach_worker(self):
+        dock = self.window.downloads_dock
+        self.assertEqual(dock.windowTitle(), "Downloads")
+        self.assertNotIn("Settings", [action.text() for action in self.window.view_menu.actions()])
+        self.assertFalse(dock.findChildren(QGroupBox))
+        self.assertTrue(dock.isAncestorOf(self.window.path))
+        self.assertTrue(dock.isAncestorOf(self.window.folder_format))
+        self.assertEqual(self.window.dockWidgetArea(dock), Qt.RightDockWidgetArea)
+        self.assertIn(dock.toggleViewAction(), self.window.view_menu.actions())
+        self.assertTrue(dock.isAncestorOf(self.window.download_threads))
+        self.assertTrue(dock.isAncestorOf(self.window.threads_per_host))
         self.window.download_threads.setValue(5)
         self.window.threads_per_host.setValue(2)
         self.window.settings.sync()

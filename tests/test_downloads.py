@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from imagegopher.library import library
+from imagegopher.outputs import NameOptions
 from imagegopher.worker import Download, run_downloads
 
 
@@ -45,11 +46,18 @@ class DownloadTests(unittest.TestCase):
         for key, host in enumerate(["127.0.0.1"] * 3 + ["localhost"] * 2, 1):
             url = f"http://{host}:{server.server_port}/{key}"
             db.execute("INSERT INTO images(id, url) VALUES(?, ?)", (key, url))
-            jobs.append(Download(key, url, root, {}, 15000, host, {}))
+            names = NameOptions(remove_non_alphanumeric=key == 3)
+            jobs.append(Download(key, url, root, {}, 15000, host, {}, True, names))
+        original = root / "image-000002.gif"
+        original.write_bytes(b"original")
+        (root / "image-000002.1.gif").write_bytes(b"first copy")
         with patch("imagegopher.worker.emit", record):
             run_downloads(db, jobs, {"cookies": [], "origins": []}, 3, 2)
 
         self.assertCountEqual(arrivals[:3], ["/1", "/2", "/4"])
+        self.assertEqual(original.read_bytes(), b"original")
+        self.assertIn(("saved", 2, str(root / "image-000002.2.gif")), events)
+        self.assertIn(("saved", 3, str(root / "image000003.gif")), events)
         self.assertEqual([event[0] for event in events[:3]], ["log"] * 3)
         self.assertCountEqual([e[1] for e in events if e[0] == "saved"], [2, 3, 5])
         self.assertIn(("skipped", 1, "Non-image response: text/html", jobs[0].url), events)
