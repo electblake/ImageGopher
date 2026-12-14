@@ -14,8 +14,10 @@ PyInstaller builds the application and worker in `dist\ImageGopher`. Inno Setup
 packages that directory as `dist\ImageGopher-<version>-Setup.exe` using the
 version in `pyproject.toml`. Rebuilding replaces the generated application directory.
 
-Distribute the setup executable. It installs for the current user, creates
-Start menu and desktop shortcuts, and registers an uninstaller. Python is included. Google
+Distribute the setup executable. It installs for the current user and registers an uninstaller.
+Setup offers separate desktop and Start menu shortcut checkboxes. Both start unchecked
+on every install. Leaving a box unchecked preserves any existing shortcut.
+Python is included. Google
 Chrome must be installed at `%ProgramFiles%\Google\Chrome\Application\chrome.exe`.
 In **View → Browser Profiles**, click **Open** beside a session, sign in if needed, and close Chrome before searching.
 **Active profile** selects the session for searches, downloads, and provider shortcuts.
