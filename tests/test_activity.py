@@ -160,6 +160,30 @@ class ActivityTests(unittest.TestCase):
         self.assertIn("2 files saved · 1 skipped", w.status.text())
         self.assertFalse(w.link_timer.isActive())
 
+    def test_link_rate_and_eta_use_recent_completed_links(self):
+        w = self.window
+        w.path.setText(str(w.root))
+        w.download_threads.setValue(1)
+        links = [f"https://example.org/{i}" for i in range(4)]
+        clock = self.enterContext(patch("imagegopher.app.monotonic", return_value=100))
+        w.start_download_links(links)
+        self.event("link_start", links[0])
+        self.event("file_saved", "one.jpg")
+        self.event("file_saved", "two.jpg")
+        clock.return_value = 101
+        w.refresh_link_progress()
+        self.assertTrue(w.progress_text.text().endswith("0.00 links/s"))
+        self.event("link_complete", 1, links[0], 0)
+        clock.return_value = 102
+        w.refresh_link_progress()
+        self.assertIn("0.50 links/s · ETA 00:06", w.progress_text.text())
+        self.event("link_start", links[1])
+        self.event("link_complete", 2, links[1], 4)
+        clock.return_value = 132
+        w.refresh_link_progress()
+        self.assertIn("0.03 links/s · ETA 01:00", w.progress_text.text())
+        w.worker_finished(4)
+
     def test_partial_gallery_reports_successes_separately_from_worker_errors(self):
         w = self.window
         w.path.setText(str(w.root))

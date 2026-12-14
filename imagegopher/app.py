@@ -4,6 +4,7 @@ import logging
 import re
 import shutil
 import sys
+from collections import deque
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -1493,6 +1494,7 @@ class Window(QMainWindow):
             self.link_count = 0
             self.files_saved = self.files_skipped = 0
             self.link_started = monotonic()
+            self.link_samples = deque([(self.link_started, 0)])
             self.progress.setFormat("%v / %m links")
             self.progress_text.show()
             self.link_activity.show()
@@ -1645,9 +1647,20 @@ class Window(QMainWindow):
     def refresh_link_progress(self):
         now = monotonic()
         minutes, seconds = divmod(int(now - self.link_started), 60)
-        self.progress_text.setText(
+        stats = (
             f"{self.files_saved:,} saved · {self.files_skipped:,} skipped · "
             f"{self.link_failures} failed links · {minutes:02}:{seconds:02}")
+        self.link_samples.append((now, self.link_count))
+        while self.link_samples[1][0] <= now - 30:
+            self.link_samples.popleft()
+        since, previous = self.link_samples[0]
+        if now > since:
+            rate = (self.link_count - previous) / (now - since)
+            stats += f" · {rate:.2f} links/s"
+            if rate:
+                remaining = (self.total - self.link_count) / rate
+                stats += f" · ETA {tqdm.format_interval(round(remaining))}"
+        self.progress_text.setText(stats)
         for i, process in enumerate([self.process, *self.extra_workers]):
             idle = int(now - process.last_activity)
             detail = process.detail
