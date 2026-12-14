@@ -389,6 +389,28 @@ class ProviderRow:
     chrome: QAction
 
 
+class CapabilityDelegate(QStyledItemDelegate):
+    def __init__(self, table):
+        super().__init__(table)
+        self.icons = {
+            "Search": QIcon.fromTheme(QIcon.ThemeIcon.SystemSearch),
+            "Links": QIcon.fromTheme(QIcon.ThemeIcon.InsertLink),
+            "Galleries": QIcon.fromTheme(QIcon.ThemeIcon.CameraPhoto),
+        }
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        workflows = index.data(Qt.UserRole)
+        size = option.decorationSize.width()
+        step = size + 4
+        x = option.rect.x() + (option.rect.width() - len(workflows) * step + 4) // 2
+        y = option.rect.y() + (option.rect.height() - size) // 2
+        mode = QIcon.Selected if option.state & QStyle.State_Selected else QIcon.Normal
+        for workflow in workflows:
+            self.icons[workflow].paint(painter, x, y, size, size, Qt.AlignCenter, mode)
+            x += step
+
+
 def set_provider_row(table, row, name, site, first, second):
     provider = PROVIDERS[name]
     workflows = []
@@ -398,7 +420,8 @@ def set_provider_row(table, row, name, site, first, second):
         workflows.append("Links")
     if provider.supports_galleries:
         workflows.append("Galleries")
-    supports = QTableWidgetItem(" ".join(workflow[0] for workflow in workflows))
+    supports = QTableWidgetItem()
+    supports.setData(Qt.UserRole, workflows)
     supports.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
     supports.setData(Qt.AccessibleTextRole, ", ".join(workflows))
     details = f"{name}\n{site}\nSupports: {', '.join(workflows)}"
@@ -419,6 +442,7 @@ class ProviderDialog(QDialog):
         self.search.setClearButtonEnabled(True)
         layout.addWidget(self.search)
         self.table = QTableWidget(0, 4)
+        self.table.setItemDelegateForColumn(2, CapabilityDelegate(self.table))
         self.table.setHorizontalHeaderLabels(["Site name", "Hostname", "Supports", "Action"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
@@ -612,6 +636,8 @@ class Window(QMainWindow):
             self.action in ("scan_links", "check_links", "download_links")))
         self.connect_worker(self.process)
         self.provider.currentIndexChanged.connect(self.switch)
+        self.query.textChanged.connect(self.sync_query)
+        self.links.query.textChanged.connect(self.sync_query)
         self.query.textChanged.connect(self.refresh_session)
         self.busy = False
         self.profiles.changed.connect(self.refresh_session)
@@ -964,6 +990,7 @@ class Window(QMainWindow):
         panel = QWidget()
         layout = QVBoxLayout(panel)
         self.sites = QTableWidget(0, 3)
+        self.sites.setItemDelegateForColumn(2, CapabilityDelegate(self.sites))
         self.sites.setHorizontalHeaderLabels(["Site", "Last", "Supports"])
         header = self.sites.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.Interactive)
@@ -1142,16 +1169,20 @@ class Window(QMainWindow):
         self.status.setText("Chrome open")
         self.start(action="browser", url=url, profile=profile)
 
+    def sync_query(self, text):
+        if not self.web_mode:
+            for field in (self.query, self.links.query):
+                if field.text() != text:
+                    field.setText(text)
+
     def switch(self):
         hosts = self.selected_hosts()
-        if not self.web_mode:
-            self.search_text = self.query.text()
         self.web_mode = len(hosts) == 1 and self.enabled[hosts[0]][0] == WEB
         self.result_web = self.web_mode
         self.only_links.setVisible(self.web_mode)
         self.query.setPlaceholderText("URL" if self.web_mode else "Query")
         self.query.setCompleter(None if self.web_mode else self.search_completer)
-        self.query.setText(self.enabled[hosts[0]][1] if self.web_mode else self.search_text)
+        self.query.setText(self.enabled[hosts[0]][1] if self.web_mode else self.links.query.text())
         self.visit.setText("Open" if self.web_mode else "Search")
         self.index.setVisible(len(hosts) == 1 and self.enabled[hosts[0]][0] not in AUTOMATIC)
         self.search = None

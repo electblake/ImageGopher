@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Kept the Query fields in Search and Links in sync while keeping web page URLs separate.
+- Replaced workflow initials in the provider lists with icons for Search, Links, and Galleries.
+
 ## [0.5.0] - 2026-12-13
 
 ### Added

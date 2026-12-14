@@ -77,10 +77,10 @@ class ProviderTests(unittest.TestCase):
             site = dialog.table.item(i, 1).text()
             if site not in window.added_sites:
                 dialog.buttons[site].click()
-            initials, workflows = {
-                "www.flickr.com": ("S L G", "Search, Links, Galleries"),
-                "viper.to": ("L G", "Links, Galleries"),
-            }.get(site, ("S", "Search"))
+            workflows = {
+                "www.flickr.com": "Search, Links, Galleries",
+                "viper.to": "Links, Galleries",
+            }.get(site, "Search")
             row = window.added_sites[site].host.row()
             details = f"{window.catalog[site][0]}\n{site}\nSupports: {workflows}"
             self.assertEqual(dialog.buttons[site].toolTip(), details)
@@ -88,7 +88,11 @@ class ProviderTests(unittest.TestCase):
                 for column in range(3):
                     self.assertEqual(table.item(index, column).toolTip(), details)
                 item = table.item(index, 2)
-                self.assertEqual(item.text(), initials)
+                self.assertEqual(item.text(), "")
+                self.assertEqual(item.data(Qt.UserRole), workflows.split(", "))
+                icons = table.itemDelegateForColumn(2).icons
+                for workflow in item.data(Qt.UserRole):
+                    self.assertFalse(icons[workflow].pixmap(16).isNull())
                 self.assertEqual(item.data(Qt.AccessibleTextRole), workflows)
                 self.assertFalse(item.flags() & (Qt.ItemIsEditable | Qt.ItemIsUserCheckable))
         host = window.added_sites["viper.to"].host
@@ -209,8 +213,11 @@ class ProviderTests(unittest.TestCase):
         empty.close()
         reopened = Window()
         self.assertEqual(reopened.selected_hosts(), ["example.org"])
+        self.assertEqual(reopened.links.query.text(), "")
+        reopened.links.query.setText("Summer photos")
         self.assertEqual(reopened.query.text(), "https://example.org/photos")
         reopened.remove_site("example.org")
+        self.assertEqual(reopened.query.text(), "Summer photos")
         reopened.close()
         final = Window()
         self.addCleanup(final.close)
