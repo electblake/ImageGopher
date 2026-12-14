@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Added a **Quote queries** setting for each search provider. Quoting defaults to off for FamousBoard and on for all other providers.
+- Added a **Quote queries** setting for each search provider. Quoting defaults to off for FamousBoard and Pictoa and on for all other providers.
+- Added Phun thread searches and Pictoa album searches to **Forums**.
 - Added **Forums** to search all enabled providers with the shared query, filter results by title, and send selected threads, galleries, and boards to Links.
 - Added a semicolon-separated list of words to hide matching thread titles in **Forums**. Clicking **Filter** saves the list for future sessions.
 - Added Viper and FamousBoard thread searches and FamousBoard post link scanning.
@@ -20,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Updated **Forums** and **Links** results to show the host, a checked selection box, and an **Open** link for each result.
 - Replaced **Add site…** with **Add All** and **Remove All** in Manage Image Providers. Both actions include providers hidden by the search filter.
 - Standardized History across all workflows with **Query / URL**, **Results**, and **When** columns.
 - Shared the Chrome verification prompt between Search and Forums. Chrome stays minimized until you bring it forward and minimizes again after FamousBoard verification.

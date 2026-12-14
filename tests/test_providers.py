@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QHeaderView, QMessageBox,
 from imagegopher.app import ProfileName, ProviderDialog, Window
 from imagegopher.backend.browser import open_browser, paced_results
 from imagegopher.library import library
-from imagegopher.provider import BING, ENABLED, FAMOUSBOARD, GOOGLE, KAGI, SITES, VIPER, YANDEX
+from imagegopher.provider import BING, ENABLED, FAMOUSBOARD, GOOGLE, KAGI, PICTOA, SITES, VIPER, YANDEX
 from imagegopher.provider.google import google_results
 from imagegopher.provider.registry import PROVIDERS
 from imagegopher.worker import download, visit
@@ -162,7 +162,9 @@ class ProviderTests(unittest.TestCase):
                 "www.flickr.com": "Search, Links",
                 "viper.to": "Links, Forums",
                 "www.famousboard.com": "Links, Forums",
+                "forum.phun.org": "Forums",
                 "www.imagefap.com": "Links, Forums",
+                "www.pictoa.com": "Links, Forums",
                 "pinterest.com": "Search, Links, Forums",
             }.get(site, "Search")
             row = window.added_sites[site].host.row()
@@ -490,13 +492,13 @@ class ProviderTests(unittest.TestCase):
             window.edit_provider(site)
             checkbox = window.provider_tabs[site].findChild(QCheckBox)
             self.assertEqual(checkbox.text(), "Quote queries")
-            self.assertEqual(checkbox.isChecked(), name != FAMOUSBOARD)
+            self.assertEqual(checkbox.isChecked(), name not in (FAMOUSBOARD, PICTOA))
             checkbox.click()
         window.close()
         reopened = Window()
         self.addCleanup(reopened.close)
         for site, (name, _) in reopened.catalog.items():
-            self.assertEqual(reopened.provider_settings(site)["quote_queries"], name == FAMOUSBOARD)
+            self.assertEqual(reopened.provider_settings(site)["quote_queries"], name in (FAMOUSBOARD, PICTOA))
 
     def test_combined_search_preserves_origins_and_download_settings(self):
         db = library(self.root)

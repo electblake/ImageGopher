@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from unittest.mock import patch
 
-from PySide6.QtCore import QProcess, Qt
+from PySide6.QtCore import QProcess, Qt, QUrl
 from PySide6.QtWidgets import QApplication, QPushButton
 
 from imagegopher.app import Window
@@ -189,12 +189,13 @@ class LinksTests(unittest.TestCase):
         urls = ["https://imx.to/i/abc123", "https://cdn.example.org/a.jpg", "https://imx.to/i/xyz789"]
         tab.input.setPlainText("\n".join(urls + ["https://example.invalid/page"]))
         tab.show_checked(urls)
+        self.assertEqual(tab.results.item(1, 1).text(), "example.org")
         self.assertEqual(set(tab.host_filters), {"imx.to", "example.org"})
         self.assertTrue(all(box.isChecked() for box in tab.host_filters.values()))
         self.assertEqual(tab.selected(), urls)
         tab.results.item(0, 0).setCheckState(Qt.Unchecked)
         tab.host_filters["imx.to"].click()
-        self.assertEqual([tab.results.isRowHidden(i) for i in range(4)], [True, False, True, True])
+        self.assertEqual([tab.results.isRowHidden(i) for i in range(3)], [True, False, True])
         self.assertEqual(tab.selected(), [urls[1]])
         tab.host_filters["example.org"].click()
         self.assertFalse(tab.download.isEnabled())
@@ -202,7 +203,8 @@ class LinksTests(unittest.TestCase):
         self.assertEqual(tab.selected(), [urls[2]])
         tab.show_checked(urls)
         self.assertEqual(tab.selected(), urls)
-        self.assertFalse(tab.results.isRowHidden(3))
+        self.assertEqual(tab.results.rowCount(), 3)
+        self.assertEqual(tab.summary.text(), "3 of 4 supported")
         tab.clear.click()
         self.assertTrue(tab.host_bar.isHidden())
         self.assertEqual(tab.host_filters, {})
@@ -439,8 +441,20 @@ class LinksTests(unittest.TestCase):
         tab.clear.click()
         rows = window.history_list
         rows.itemWidget(rows.item(0)).findChildren(QPushButton)[0].click()
-        self.assertEqual(tab.results.rowCount(), 3)
-        self.assertEqual(tab.results.item(1, 0).text(), "Unsupported")
+        self.assertEqual([tab.results.horizontalHeaderItem(i).text() for i in range(tab.results.columnCount())],
+                         ["", "Host", "Link", "Open"])
+        self.assertEqual(tab.results.item(1, 3).text(), "Open")
+        with patch("imagegopher.links.QDesktopServices") as desktop:
+            tab.results.cellClicked.emit(1, 0)
+            tab.results.cellClicked.emit(1, 1)
+            tab.results.cellClicked.emit(1, 2)
+            tab.results.cellClicked.emit(1, 3)
+            desktop.openUrl.assert_called_once_with(QUrl("https://imx.to/i/abc123"))
+        self.assertEqual(tab.results.rowCount(), 2)
+        self.assertEqual(tab.results.item(1, 2).text(), "https://imx.to/i/abc123")
+        self.assertEqual(tab.results.item(1, 0).checkState(), Qt.Checked)
+        self.assertEqual(tab.summary.text(), "2 of 3 supported")
+        self.assertIn("https://example.invalid/page", tab.inputs)
         self.assertEqual(tab.selected(), [url, "https://imx.to/i/abc123"])
         self.assertFalse(tab.download.isEnabled())
         tab.host_filters["imx.to"].click()

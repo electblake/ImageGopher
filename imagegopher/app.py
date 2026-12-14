@@ -34,7 +34,7 @@ from tqdm import tqdm
 from .library import ROOT, library
 from .links import ForumsTab, LinksTab
 from .outputs import LinkQueue, NameOptions, image_domain, link_directories
-from .provider import AUTOMATIC, ENABLED, FAMOUSBOARD, IMAGEFAP, KAGI, SITES, WEB
+from .provider import AUTOMATIC, ENABLED, FAMOUSBOARD, IMAGEFAP, KAGI, PHUN, PICTOA, SITES, WEB
 from .provider.registry import LINK_SCANNERS, PROVIDERS
 from .updates import UpdateDialog
 
@@ -1127,9 +1127,9 @@ class Window(QMainWindow):
         name = self.catalog[site][0]
         if name != WEB:
             settings["quote_queries"] = self.settings.value(
-                f"providers/{site}/quote_queries", name != FAMOUSBOARD, type=bool)
+                f"providers/{site}/quote_queries", name not in (FAMOUSBOARD, PICTOA), type=bool)
         for key, (_, _, initial) in PROVIDER_FIELDS.items():
-            if key == "index_interval" and name in (FAMOUSBOARD, IMAGEFAP):
+            if key == "index_interval" and name in (FAMOUSBOARD, IMAGEFAP, PHUN, PICTOA):
                 initial = 3000
             settings[key] = self.settings.value(f"providers/{site}/{key}", initial, type=int)
         if name == IMAGEFAP:
@@ -1162,7 +1162,7 @@ class Window(QMainWindow):
                     lambda size: self.settings.setValue(f"providers/{site}/perpage", int(size)))
                 form.addRow("Forums results per page", sizes)
             for key, (label, minimum, _) in PROVIDER_FIELDS.items():
-                if key == "index_interval" and name == IMAGEFAP:
+                if key == "index_interval" and name in (IMAGEFAP, PHUN, PICTOA):
                     label = "Minimum time between Forums search pages"
                 elif key == "index_interval" and name in LINK_SCANNERS:
                     label = "Minimum time between thread pages"

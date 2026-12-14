@@ -54,6 +54,8 @@ class ImageFapTests(unittest.TestCase):
         window.settings.setValue("providers/www.imagefap.com/index_interval", 0)
         query = "A & B"
         tab.query.setText(f'"{query}"')
+        tab.excluded_words.clear()
+        tab.filter_button.click()
         tab.filter_titles.setChecked(False)
         pages = []
 

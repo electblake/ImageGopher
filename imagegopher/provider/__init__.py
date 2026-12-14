@@ -8,7 +8,9 @@ BING = "Bing Images"
 YANDEX = "Yandex Images"
 VIPER = "Viper"
 FAMOUSBOARD = "FamousBoard"
+PHUN = "Phun"
 IMAGEFAP = "ImageFap"
+PICTOA = "Pictoa"
 PINTEREST = "Pinterest"
 WEB = "Web page"
 ENABLED = "Enabled providers"
@@ -21,10 +23,12 @@ SITES = {
     YANDEX: "https://yandex.com/images/",
     VIPER: "https://viper.to/",
     FAMOUSBOARD: "https://www.famousboard.com/",
+    PHUN: "https://forum.phun.org/search/",
     IMAGEFAP: "https://www.imagefap.com/",
+    PICTOA: "https://www.pictoa.com/",
     PINTEREST: "https://pinterest.com/",
 }
-AUTOMATIC = frozenset(SITES) - {VIPER, FAMOUSBOARD, IMAGEFAP}
+AUTOMATIC = frozenset(SITES) - {VIPER, FAMOUSBOARD, PHUN, IMAGEFAP, PICTOA}
 
 
 def format_query(query, settings):

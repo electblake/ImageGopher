@@ -1,11 +1,11 @@
 import re
 from collections import Counter
-from urllib.parse import urlsplit
 
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
-    QListWidget, QListWidgetItem, QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .outputs import image_domain
@@ -13,6 +13,53 @@ from .outputs import image_domain
 
 def input_urls(field):
     return list(dict.fromkeys(line.strip() for line in field.toPlainText().splitlines() if line.strip()))
+
+
+class ResultTable(QTableWidget):
+    def __init__(self, header):
+        super().__init__(0, 4)
+        self.setHorizontalHeaderLabels(["", "Host", header, "Open"])
+        self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        self.verticalHeader().hide()
+        self.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.setSelectionMode(QAbstractItemView.NoSelection)
+        self.setWordWrap(False)
+        self.cellClicked.connect(self.open_result)
+
+    def open_result(self, row, column):
+        if column == 3:
+            QDesktopServices.openUrl(QUrl(self.item(row, 0).data(Qt.UserRole)))
+
+    def append_entries(self, entries):
+        start = self.rowCount()
+        with QSignalBlocker(self):
+            self.setRowCount(start + len(entries))
+            for row, (url, label) in enumerate(entries, start):
+                item = QTableWidgetItem()
+                item.setData(Qt.UserRole, url)
+                item.setToolTip(url)
+                item.setCheckState(Qt.Checked)
+                self.setItem(row, 0, item)
+                self.setItem(row, 1, QTableWidgetItem(image_domain(QUrl(url).host())))
+                title = QTableWidgetItem(label)
+                title.setToolTip(url)
+                self.setItem(row, 2, title)
+                link = QTableWidgetItem("Open")
+                font = self.font()
+                font.setUnderline(True)
+                link.setFont(font)
+                link.setForeground(self.palette().link())
+                link.setTextAlignment(Qt.AlignCenter)
+                link.setToolTip(url)
+                self.setItem(row, 3, link)
+
+    def hosts(self):
+        return (self.item(row, 1).text() for row in range(self.rowCount()))
+
+    def checked_urls(self):
+        return [self.item(row, 0).data(Qt.UserRole) for row in range(self.rowCount())
+                if not self.isRowHidden(row) and self.item(row, 0).checkState() == Qt.Checked]
 
 
 class ForumsTab(QWidget):
@@ -45,9 +92,8 @@ class ForumsTab(QWidget):
         exclusions.addWidget(self.excluded_words)
         exclusions.addWidget(self.filter_button)
         layout.addLayout(exclusions)
-        self.results = QListWidget()
+        self.results = ResultTable("Title")
         self.results.setAccessibleName("Forum threads, boards and galleries")
-        self.results.setSelectionMode(QAbstractItemView.ExtendedSelection)
         layout.addWidget(self.results, 1)
         bottom = QHBoxLayout()
         self.summary = QLabel()
@@ -63,14 +109,14 @@ class ForumsTab(QWidget):
         self.filter_button.clicked.connect(self.apply_exclusions)
         self.filter_button.clicked.connect(
             lambda: settings.setValue("forums/excluded_words", self.excluded_words.text()))
-        self.results.itemSelectionChanged.connect(self.update_selection)
+        self.results.itemChanged.connect(self.update_selection)
         self.send.clicked.connect(lambda: self.send_requested.emit(self.selected()))
         self.reset()
         self.apply_exclusions()
 
     def reset(self):
         self.entries = []
-        self.results.clear()
+        self.results.setRowCount(0)
         self.update_selection()
 
     def keyword(self):
@@ -81,15 +127,12 @@ class ForumsTab(QWidget):
         self.append_results(entries)
 
     def append_results(self, entries):
+        start = len(self.entries)
         self.entries.extend(entries)
+        self.results.append_entries(entries)
         term = self.keyword().casefold() if self.filter_titles.isChecked() else ""
-        with QSignalBlocker(self.results):
-            for url, title in entries:
-                item = QListWidgetItem(title, self.results)
-                item.setData(Qt.UserRole, url)
-                item.setToolTip(url)
-                item.setSelected(True)
-                item.setHidden(self.hide_title(title, term))
+        for row, (_, title) in enumerate(entries, start):
+            self.results.setRowHidden(row, self.hide_title(title, term))
         self.update_selection()
 
     def apply_exclusions(self):
@@ -105,19 +148,17 @@ class ForumsTab(QWidget):
 
     def apply_filter(self):
         term = self.keyword().casefold() if self.filter_titles.isChecked() else ""
-        for i in range(self.results.count()):
-            item = self.results.item(i)
-            item.setHidden(self.hide_title(item.text(), term))
+        for row, (_, title) in enumerate(self.entries):
+            self.results.setRowHidden(row, self.hide_title(title, term))
         self.update_selection()
 
     def selected(self):
-        items = (self.results.item(i) for i in range(self.results.count()))
-        return [item.data(Qt.UserRole) for item in items if item.isSelected() and not item.isHidden()]
+        return self.results.checked_urls()
 
     def update_selection(self):
         count = len(self.selected())
-        visible = sum(not self.results.item(i).isHidden() for i in range(self.results.count()))
-        self.summary.setText(f"{count} selected · {visible} of {len(self.entries)} results")
+        visible = sum(not self.results.isRowHidden(i) for i in range(len(self.entries)))
+        self.summary.setText(f"{count} checked · {visible} of {len(self.entries)} results")
         self.send.setEnabled(bool(count) and not self.busy)
 
     def controls(self, busy, ready):
@@ -191,14 +232,7 @@ class LinksTab(QWidget):
         self.host_bar.setAccessibleName("Image hosts")
         layout.addWidget(self.host_bar)
 
-        self.results = QTableWidget(0, 2)
-        self.results.setHorizontalHeaderLabels(["Status", "Link"])
-        self.results.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        self.results.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-        self.results.verticalHeader().hide()
-        self.results.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.results.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.results.setWordWrap(False)
+        self.results = ResultTable("Link")
         layout.addWidget(self.results, 1)
         bottom = QHBoxLayout()
         self.check = QPushButton("Check links")
@@ -253,15 +287,14 @@ class LinksTab(QWidget):
         self.summary.setText(f"Found {len(links)} supported links")
 
     def append_scanned(self, links):
-        start = len(self.urls)
         self.urls.extend(links)
-        self.fill_rows(start, links, set(links))
+        self.results.append_entries([(url, url) for url in links])
         self.summary.setText(f"Found {len(self.urls)} supported links")
 
     def show_checked(self, supported):
-        matches = set(supported)
-        self.row_hosts = [image_domain(urlsplit(url).hostname) if url in matches else None for url in self.urls]
-        counts = Counter(host for host in self.row_hosts if host)
+        self.results.setRowCount(0)
+        self.results.append_entries([(url, url) for url in supported])
+        counts = Counter(self.results.hosts())
         panel = QWidget()
         layout = QHBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -277,32 +310,17 @@ class LinksTab(QWidget):
         self.host_bar.setWidget(panel)
         self.host_bar.setFixedHeight(panel.sizeHint().height() + self.host_bar.horizontalScrollBar().sizeHint().height())
         self.host_bar.setVisible(bool(counts))
-        self.fill_rows(0, self.urls, matches)
-        self.summary.setText(f"{len(matches)} of {len(self.urls)} supported")
+        self.summary.setText(f"{len(supported)} of {len(self.urls)} supported")
         self.filter_hosts()
-
-    def fill_rows(self, start, urls, matches):
-        with QSignalBlocker(self.results):
-            self.results.setRowCount(len(self.urls))
-            for i, url in enumerate(urls, start):
-                status = QTableWidgetItem("Supported" if url in matches else "Unsupported")
-                if url in matches:
-                    status.setCheckState(Qt.Checked)
-                link = QTableWidgetItem(url)
-                link.setToolTip(url)
-                self.results.setItem(i, 0, status)
-                self.results.setItem(i, 1, link)
 
     def filter_hosts(self):
         enabled = {host for host, box in self.host_filters.items() if box.isChecked()}
-        all_hosts = len(enabled) == len(self.host_filters)
-        for i, host in enumerate(self.row_hosts):
-            self.results.setRowHidden(i, not all_hosts and host not in enabled)
+        for i, host in enumerate(self.results.hosts()):
+            self.results.setRowHidden(i, host not in enabled)
         self.update_download()
 
     def selected(self):
-        return [self.urls[i] for i in range(self.results.rowCount())
-                if not self.results.isRowHidden(i) and self.results.item(i, 0).checkState() == Qt.Checked]
+        return self.results.checked_urls()
 
     def update_download(self):
         count = len(self.selected())

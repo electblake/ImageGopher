@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, call, patch
 from urllib.parse import parse_qs, urlsplit
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QSettings, Qt, QUrl
 from PySide6.QtWidgets import QApplication, QComboBox
 
 from imagegopher.app import Window
@@ -223,7 +223,7 @@ class ForumTests(unittest.TestCase):
             tab.search.click()
             self.assertEqual(start.call_args.args[1]["query"], "Keira Knightley")
             self.assertEqual(list(start.call_args.args[1]["providers"]), [VIPER])
-        urls = [f"https://viper.to/threads/{i}" for i in range(3)]
+        urls = [f"https://www.viper.to/threads/{i}" for i in range(3)]
         threads = list(zip(urls, ["KEIRA KNIGHTLEY", "Other", "New Keira Knightley photos"]))
         process = Mock()
         process.canReadLine.side_effect = [True, False]
@@ -234,7 +234,23 @@ class ForumTests(unittest.TestCase):
         tab.filter_titles.click()
         self.assertEqual(tab.selected(), urls)
         tab.filter_titles.click()
-        tab.results.item(0).setSelected(False)
+        self.assertEqual([tab.results.horizontalHeaderItem(i).text() for i in range(tab.results.columnCount())],
+                         ["", "Host", "Title", "Open"])
+        self.assertEqual(tab.results.item(2, 1).text(), "viper.to")
+        self.assertEqual(tab.results.item(2, 3).text(), "Open")
+        with patch("imagegopher.links.QDesktopServices") as desktop:
+            tab.results.cellClicked.emit(2, 3)
+            desktop.openUrl.assert_called_once_with(QUrl(urls[2]))
+        self.assertEqual(tab.results.item(0, 2).text(), "KEIRA KNIGHTLEY")
+        self.assertEqual(tab.results.item(0, 0).checkState(), Qt.Checked)
+        tab.results.item(0, 0).setCheckState(Qt.Unchecked)
+        tab.filter_titles.click()
+        self.assertEqual(tab.selected(), urls[1:])
+        tab.filter_titles.click()
+        tab.results.item(2, 0).setCheckState(Qt.Unchecked)
+        self.assertFalse(tab.send.isEnabled())
+        tab.results.item(2, 0).setCheckState(Qt.Checked)
+        self.assertTrue(tab.send.isEnabled())
         window.links.input.setPlainText("https://example.org/")
         tab.send.click()
         self.assertIs(window.tabs.currentWidget(), window.links)
