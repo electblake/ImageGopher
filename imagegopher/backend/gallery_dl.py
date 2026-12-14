@@ -63,17 +63,30 @@ def check_links(links: list[str]) -> list[str]:
     return [url for url in links if url in supported]
 
 
-# Only queue-only listings belong here. A "user" or "folder" extractor
+# These listings queue child URLs exclusively. A "user" or "folder" extractor
 # on another site may download media directly.
 GALLERY_LISTS = {
+    "adultphotosets": {"category", "home", "tag"},
+    "bbc": {"programme"},
+    "behance": {"collection", "user"},
     "deviantart": {"user"},
     "erome": {"search", "user"},
+    "exhentai": {"favorite", "search"},
+    "fitnakedgirls": {"category", "tag"},
+    "hentaihand": {"tag"},
+    "hentainexus": {"search"},
+    "hitomi": {"index", "search", "tag"},
     "imagechest": {"user"},
     "imagefap": {"folder", "user"},
+    "luscious": {"search"},
+    "myhentaigallery": {"tag"},
+    "nhentai": {"favorite", "search", "tag"},
     "pinterest": {"user"},
     "pixnet": {"folder", "user"},
+    "pornhub": {"photos"},
     "pornpics": {"category", "listing", "search", "tag"},
     "slickpic": {"user"},
+    "xasiat": {"category", "model", "search", "tag"},
     "xhamster": {"user"},
     "xvideos": {"user"},
 }
@@ -91,7 +104,7 @@ def is_gallery_list(source) -> bool:
 def gallery_links(source):
     """Yield queued child URLs without running a download job."""
     for kind, link, _ in source:
-        if kind == Message.Queue:
+        if kind == Message.Queue and link.startswith(("https://", "http://")):
             yield link
 
 

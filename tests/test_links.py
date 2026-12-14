@@ -64,7 +64,7 @@ class LinksTests(unittest.TestCase):
 
     def test_nested_lists_from_page_share_deduplication_with_inputs(self):
         profile = "https://www.imagefap.com/profile/artist"
-        folder = "https://www.imagefap.com/organizer/456"
+        folder = "https://www.imagefap.com/organizer/456/"
         gallery = "https://www.imagefap.com/gallery/123"
         with (patch.object(browser, "browser_context"), patch("imagegopher.worker.emit"),
               patch.object(browser, "page_links", return_value=[profile, folder]),

@@ -225,7 +225,9 @@ def download(profile, db, search, ids, folder, folder_format, providers, threads
 
 
 def scan_links(profile, links, providers):
-    from .backend.gallery_dl import extractor, gallery_links, is_gallery_list
+    from gallery_dl import extractor
+
+    from .backend.gallery_dl import gallery_links, is_gallery_list
 
     # Provider discovery takes precedence over gallery-dl's thread extractors.
     scanners = [(name, scanner) for name, scanner in LINK_SCANNERS.items() if name in providers]
