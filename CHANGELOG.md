@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Updated the **Activity** log with millisecond timestamps and job durations. Each gallery-dl item now shows its worker and item IDs, elapsed time, warning and error counts, and exit code.
 - Updated **Forums** and **Links** results to show the host, a checked selection box, and an **Open** link for each result.
 - Replaced **Add site…** with **Add All** and **Remove All** in Manage Image Providers. Both actions include providers hidden by the search filter.
 - Standardized History across all workflows with **Query / URL**, **Results**, and **When** columns.

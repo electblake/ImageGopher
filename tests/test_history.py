@@ -278,6 +278,7 @@ class HistoryTests(unittest.TestCase):
     def test_completed_search_evicts_oldest_entry(self):
         window = self.window
         window.action = "visit"
+        window.job_started = 100
         window.done = "Indexed 1 images"
         window.stopping = False
         window.controls(True)

@@ -104,7 +104,7 @@ class ActivityTests(unittest.TestCase):
         self.assertEqual(w.progress.value(), 1)
         self.assertIn("1/2", w.progress_text.text())
         self.event("skipped", 1, "Non-image response: text/html", "https://example.org/image")
-        self.assertIn("Skipped (Non-image response: text/html)  https://example.org/image", w.output.toPlainText())
+        self.assertIn("Skipped (Non-image response: text/html) - https://example.org/image", w.output.toPlainText())
         self.assertEqual(w.progress.value(), 2)
         self.event("downloaded", "photos")
         w.finished(0)
@@ -142,22 +142,22 @@ class ActivityTests(unittest.TestCase):
         w.folder_format.setText("{site}")
         url = "https://example.org/gallery"
         w.start_download_links([url])
-        self.event("link_start", url)
+        self.event("link_start", 1, url)
         self.event("file_saved", "one.jpg")
         self.event("file_skipped", "two.jpg")
         self.event("file_start", "three.jpg")
         self.event("file_progress", 2097152, 1048576, 524288)
         w.refresh_link_progress()
         self.assertEqual(w.progress.value(), 0)
-        self.assertIn("1 saved · 1 skipped", w.progress_text.text())
+        self.assertIn("1 saved - 1 skipped", w.progress_text.text())
         self.assertIn("50%", w.link_activity.item(0).text())
-        self.assertIn("512 KiB/s · three.jpg", w.link_activity.item(0).text())
+        self.assertIn("512 KiB/s - three.jpg", w.link_activity.item(0).text())
         self.event("file_saved", "three.jpg")
-        self.event("link_complete", 1, url, 0)
-        self.assertIn(f"Worker 1 · gallery-dl item 1 · 2 saved · 1 skipped · exit code 0 · {url}",
+        self.event("link_complete", 1, url, 0, 1.25)
+        self.assertIn(f"[worker=1 item=1] Completed - elapsed=1.250s saved=2 skipped=1 warnings=0 errors=0 exit=0 - {url}",
                       w.output.toPlainText())
         w.worker_finished(0)
-        self.assertIn("2 files saved · 1 skipped", w.status.text())
+        self.assertIn("2 files saved - 1 skipped", w.status.text())
         self.assertFalse(w.link_timer.isActive())
 
     def test_link_rate_and_eta_use_recent_completed_links(self):
@@ -167,21 +167,21 @@ class ActivityTests(unittest.TestCase):
         links = [f"https://example.org/{i}" for i in range(4)]
         clock = self.enterContext(patch("imagegopher.app.monotonic", return_value=100))
         w.start_download_links(links)
-        self.event("link_start", links[0])
+        self.event("link_start", 1, links[0])
         self.event("file_saved", "one.jpg")
         self.event("file_saved", "two.jpg")
         clock.return_value = 101
         w.refresh_link_progress()
         self.assertTrue(w.progress_text.text().endswith("0.00 links/s"))
-        self.event("link_complete", 1, links[0], 0)
+        self.event("link_complete", 1, links[0], 0, 1.25)
         clock.return_value = 102
         w.refresh_link_progress()
-        self.assertIn("0.50 links/s · ETA 00:06", w.progress_text.text())
-        self.event("link_start", links[1])
-        self.event("link_complete", 2, links[1], 4)
+        self.assertIn("0.50 links/s - ETA 00:06", w.progress_text.text())
+        self.event("link_start", 2, links[1])
+        self.event("link_complete", 2, links[1], 4, 1.25)
         clock.return_value = 132
         w.refresh_link_progress()
-        self.assertIn("0.03 links/s · ETA 01:00", w.progress_text.text())
+        self.assertIn("0.03 links/s - ETA 01:00", w.progress_text.text())
         w.worker_finished(4)
 
     def test_partial_gallery_reports_successes_separately_from_worker_errors(self):
@@ -189,21 +189,34 @@ class ActivityTests(unittest.TestCase):
         w.path.setText(str(w.root))
         links = ["https://www.imagefap.com/gallery.php?gid=1", "https://www.imagefap.com/gallery.php?gid=2"]
         w.start_download_links(links)
-        self.event("link_start", links[0])
+        self.event("link_start", 1, links[0])
         self.event("file_saved", "first.jpg")
-        self.process.readAllStandardError.return_value = b"502 Bad Gateway\n"
-        w.stderr(self.process)
+        self.event("diagnostic", logging.WARNING, "downloader.http", "502 Bad Gateway (1/5)")
+        self.event("diagnostic", logging.ERROR, "download", "Failed to download second.jpg")
         self.event("file_saved", "third.jpg")
-        self.event("link_complete", 1, links[0], 4)
-        self.event("link_start", links[1])
+        self.event("link_complete", 1, links[0], 4, 1.25)
+        self.event("link_start", 2, links[1])
         self.event("file_saved", "fourth.jpg")
-        self.event("link_complete", 2, links[1], 0)
+        self.event("link_complete", 2, links[1], 0, 1.25)
         w.worker_finished(4)
         output = w.output.toPlainText()
-        self.assertIn("Worker 1 · 502 Bad Gateway", output.splitlines())
-        self.assertIn(f"Worker 1 · gallery-dl item 1 · 2 saved · 0 skipped · exit code 4 · {links[0]}", output)
-        self.assertIn(f"Worker 1 · gallery-dl item 2 · 1 saved · 0 skipped · exit code 0 · {links[1]}", output)
+        self.assertRegex(output, r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} \[WARNING\] "
+                                 r"\[worker=1 item=1\] \[downloader.http\] 502 Bad Gateway \(1/5\)")
+        self.assertIn(f"[ERROR] [worker=1 item=1] Failed - elapsed=1.250s saved=2 skipped=0 warnings=1 errors=1 exit=4 - {links[0]}", output)
+        self.assertIn(f"[INFO] [worker=1 item=2] Completed - elapsed=1.250s saved=1 skipped=0 warnings=0 errors=0 exit=0 - {links[1]}", output)
         self.assertEqual((w.files_saved, w.link_failures), (3, 1))
+
+    def test_worker_stderr_preserves_split_lines_and_unterminated_tail(self):
+        w = self.window
+        w.start(action="visit")
+        self.process.readAllStandardError.side_effect = [b"one\r\ntw", b"o\nthree"]
+        w.stderr(self.process)
+        w.stderr(self.process)
+        w.flush_stderr(self.process)
+        lines = w.output.toPlainText().splitlines()
+        self.assertEqual([line.split("[stderr] ")[1] for line in lines if "[stderr]" in line],
+                         ["one", "two", "three"])
+        w.finished(1)
 
     def test_download_settings_persist_and_reach_worker(self):
         dock = self.window.downloads_dock

@@ -33,7 +33,7 @@ class VBulletin:
             visited.add(url)
             log(f"Opening {url}")
             response = page.goto(url, wait_until="domcontentloaded")
-            log(f"HTTP {response.status} · {page.title()} · {response.url.split('?')[0]}")
+            log(f"HTTP {response.status} - {page.title()} - {response.url.split('?')[0]}")
             if "retry-after" in response.headers:
                 log(f"Retry-After: {response.headers['retry-after']}")
             posts = page.locator('[id^="post_message_"] .postcontent')

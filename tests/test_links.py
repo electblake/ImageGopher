@@ -250,7 +250,7 @@ class LinksTests(unittest.TestCase):
                     window.start_download_links(links)
                 self.assertEqual(start.call_count, expected)
                 self.assertEqual([json.loads(c.args[0]) for c in write.call_args_list], links[:expected])
-                self.assertIn(f"1 host · {expected}/{threads} workers · limit {per_host} per host",
+                self.assertIn(f"hosts=1 workers={expected}/{threads} per_host={per_host}",
                               window.output.toPlainText())
                 for _ in range(expected):
                     window.worker_finished(0)
@@ -303,6 +303,10 @@ class LinksTests(unittest.TestCase):
         self.assertTrue(window.process.waitForFinished(20000))
         self.assertEqual(window.process.exitCode(), 0, window.output.toPlainText())
         self.assertEqual(requests, ["/photo.gif", "/photo.gif"])
+        output = window.output.toPlainText()
+        self.assertIn("[WARNING] [worker=1 item=1] [downloader.http] '502 Bad Gateway'", output)
+        self.assertIn("(1/5)", output)
+        self.assertIn("saved=1 skipped=0 warnings=1 errors=0 exit=0", output)
         self.assertEqual((self.root / "127.0.0.1/photo.gif").read_bytes(), body)
         self.assertEqual((window.link_count, window.files_saved, window.link_failures), (1, 1, 0))
 
@@ -337,9 +341,11 @@ class LinksTests(unittest.TestCase):
         self.assertEqual(window.process.exitCode(), 4, window.output.toPlainText())
         self.assertEqual(requests, ["/first.gif", "/missing.gif", "/last.gif"])
         self.assertEqual((self.root / "127.0.0.1/last.gif").read_bytes(), body)
-        self.assertIn("Processed 3 of 3 links · Failed 1", window.status.text())
+        self.assertIn("Processed 3 of 3 links - Failed 1", window.status.text())
         self.assertEqual(window.files_saved, 2)
         self.assertIn(links[1], window.output.toPlainText())
+        self.assertIn("[ERROR] [worker=1 item=2] [download]", window.output.toPlainText())
+        self.assertIn("[INFO] [worker=1 item=3] Completed", window.output.toPlainText())
         requests.clear()
         window.threads_per_host.setValue(2)
         window.start_download_links([base + "/a/same.gif", base + "/b/same.gif", base + "/other.gif"])
@@ -354,7 +360,7 @@ class LinksTests(unittest.TestCase):
         self.assertEqual((self.root / "127.0.0.1/same.gif").read_bytes(), body)
         self.assertEqual((self.root / "127.0.0.1/same.1.gif").read_bytes(), body)
         self.assertEqual((self.root / "127.0.0.1/other.gif").read_bytes(), body)
-        self.assertIn("Processed 3 of 3 links · Failed 0", window.status.text())
+        self.assertIn("Processed 3 of 3 links - Failed 0", window.status.text())
         self.assertEqual((window.files_saved, window.files_skipped), (3, 0))
         window.resolve_conflicts.setChecked(False)
         window.start_download_links([base + "/a/same.gif"])

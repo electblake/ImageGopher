@@ -1,5 +1,6 @@
 """One process per indexing, link checking or download job."""
 import json
+import logging
 import os
 import sys
 from collections import Counter, defaultdict, deque
@@ -24,6 +25,13 @@ from .provider.registry import LINK_SCANNERS, PROVIDERS
 def emit(*values, stream=sys.stdout):
     # gallery-dl redirects its own text output while its callbacks still send JSON.
     print(json.dumps(values), file=stream, flush=True)
+
+
+class DownloadLogHandler(logging.Handler):
+    """Keep library diagnostics ordered with the worker's link and file events."""
+
+    def emit(self, record):
+        emit("diagnostic", record.levelno, record.name, self.format(record))
 
 
 def index(db, provider, site, limit, results, seen, collection, search):
@@ -306,7 +314,7 @@ def scan_links(profile, links, providers):
                     collect(discovered)
                     pages += 1
                     progress(force=True)
-                    log(f"Found {len(discovered)} post links on {address} · {len(supported)} supported so far")
+                    log(f"Found {len(discovered)} post links on {address} - {len(supported)} supported so far")
         publish()
     log(f"Checked {len(seen)} unique links with gallery-dl")
     return supported
@@ -323,7 +331,7 @@ def search_forums(profile, providers, query):
                 batch = {url: title for url, title in entries if url not in seen}
                 seen.update(batch)
                 emit("forums", list(batch.items()))
-                emit("log", f"{name} page {number} · {len(batch)} new results")
+                emit("log", f"{name} page {number} - {len(batch)} new results")
 
 
 def main():
@@ -345,6 +353,7 @@ def main():
     if action == "download_links":
         from .backend.gallery_dl import download_batch
 
+        logging.getLogger().addHandler(DownloadLogHandler(logging.WARNING))
         resolve_conflicts = job.pop("resolve_conflicts")
         links = map(json.loads, sys.stdin)
         raise SystemExit(download_batch(links, job["directories"], root / "download-locks", emit,

@@ -158,7 +158,7 @@ class ForumsTab(QWidget):
     def update_selection(self):
         count = len(self.selected())
         visible = sum(not self.results.isRowHidden(i) for i in range(len(self.entries)))
-        self.summary.setText(f"{count} checked · {visible} of {len(self.entries)} results")
+        self.summary.setText(f"{count} checked - {visible} of {len(self.entries)} results")
         self.send.setEnabled(bool(count) and not self.busy)
 
     def controls(self, busy, ready):
@@ -179,7 +179,7 @@ class LinksTab(QWidget):
         query_row = QHBoxLayout()
         self.query = QLineEdit()
         self.query.setAccessibleName("Links query")
-        self.query.setPlaceholderText("Optional · Leave blank for a numbered collection")
+        self.query.setPlaceholderText("Optional - Leave blank for a numbered collection")
         self.query.setClearButtonEnabled(True)
         query_row.addWidget(QLabel("Query"))
         query_row.addWidget(self.query)

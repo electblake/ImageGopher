@@ -174,7 +174,8 @@ def download_batch(links, directories, lock_dir, emit, resolve_conflicts, names)
     config.set(("downloader", "http"), "progress", 0.25)
     status = 0
     for number, url in enumerate(links, 1):
-        emit("link_start", url)
+        started = monotonic()
+        emit("link_start", number, url)
         directory = directories[urlsplit(url).hostname]
         if directory not in created:
             Path(directory).mkdir(parents=True, exist_ok=True)
@@ -187,5 +188,5 @@ def download_batch(links, directories, lock_dir, emit, resolve_conflicts, names)
             download.out = progress
             result = download.run()
         status |= result
-        emit("link_complete", number, url, result)
+        emit("link_complete", number, url, result, monotonic() - started)
     return status

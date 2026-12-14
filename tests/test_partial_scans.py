@@ -93,7 +93,7 @@ class PartialScanTests(unittest.TestCase):
         self.assertEqual((w.progress.value(), w.progress.maximum()), (3, 10))
         self.assertIn("30%", w.progress.text())
         self.assertEqual(w.progress_text.text(),
-                         "URL 4/10 · 12 pages scanned · 7,100 unique links checked · 6,752 supported")
+                         "URL 4/10 - 12 pages scanned - 7,100 unique links checked - 6,752 supported")
         self.deliver("scan_progress", 4, 10, 0, 7100, 6752)
         self.assertNotIn("pages", w.progress_text.text())
         self.assertEqual(w.progress.value(), 4)

@@ -18,7 +18,7 @@ from PySide6.QtCore import (
     QProcess, QRegularExpression, QSettings, QSignalBlocker, QSize, QStringListModel, Qt, QTimer, QUrl, Signal,
 )
 from PySide6.QtGui import QRegularExpressionValidator
-from PySide6.QtGui import QColor, QPainter, QPen, QAction, QActionGroup, QDesktopServices, QIcon, QPixmap, QTextCursor
+from PySide6.QtGui import QColor, QPainter, QPen, QAction, QActionGroup, QDesktopServices, QFontDatabase, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QSizePolicy, QStyle, QStyledItemDelegate,
     QMainWindow, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QInputDialog, QGroupBox,
@@ -171,7 +171,8 @@ class ActivityHandler(logging.Handler):
     def __init__(self, message):
         super().__init__()
         self.message = message
-        self.setFormatter(logging.Formatter("%(asctime)s  %(levelname)s  %(message)s", "%H:%M:%S"))
+        self.setFormatter(logging.Formatter("%(asctime)s.%(msecs)03d [%(levelname)s] %(message)s",
+                                            "%Y-%m-%d %H:%M:%S"))
 
     def emit(self, record):
         self.message.emit(self.format(record))
@@ -180,9 +181,9 @@ class ActivityHandler(logging.Handler):
 class ActivityMeter(tqdm):
     def __init__(self, label, total):
         self.label = label
-        counts = "{n_fmt}/{total_fmt}  ·  {remaining} left" if total is not None else "Indexed {n_fmt}"
+        counts = "{n_fmt}/{total_fmt} - {remaining} left" if total is not None else "Indexed {n_fmt}"
         super().__init__(total=total, gui=True, unit="img", miniters=1, mininterval=0,
-                         bar_format=counts + "  ·  {elapsed} elapsed  ·  {rate_fmt}")
+                         bar_format=counts + " - {elapsed} elapsed - {rate_fmt}")
         self.refresh()
 
     def display(self, msg=None, pos=None):
@@ -759,6 +760,8 @@ class Window(QMainWindow):
         self.link_timer.setInterval(250)
         self.link_timer.timeout.connect(self.refresh_link_progress)
         self.output = QPlainTextEdit(readOnly=True)
+        self.output.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+        self.output.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.activity_message.connect(self.output.appendPlainText)
         self.activity_handler = ActivityHandler(self.activity_message)
         logger.addHandler(self.activity_handler)
@@ -1488,10 +1491,12 @@ class Window(QMainWindow):
     def connect_worker(self, process):
         process.readyReadStandardOutput.connect(lambda: self.events(process))
         process.readyReadStandardError.connect(lambda: self.stderr(process))
+        process.finished.connect(lambda code: self.flush_stderr(process))
         process.finished.connect(self.worker_finished)
 
     def start(self, **job):
         self.action = job["action"]
+        self.job_started = monotonic()
         if self.action == "visit":
             self.active_site = None
             self.unvisited = self.selected_hosts()
@@ -1530,7 +1535,7 @@ class Window(QMainWindow):
             job["providers"] = {site: self.provider_settings(site) for site in sites}
             self.meter = ActivityMeter(self.progress_text, self.total if self.action == "download" else None)
             self.progress_text.show()
-        self.log(self.status.text())
+        self.log(f"[{self.action}] Started - {self.status.text()}")
         self.exit_code = 0
         self.remaining = 1
         if self.action == "download_links":
@@ -1555,8 +1560,8 @@ class Window(QMainWindow):
                 process = QProcess(self)
                 self.connect_worker(process)
                 self.extra_workers.append(process)
-            self.log(f"gallery-dl: {self.total} links · {len(hosts)} host{'s' if len(hosts) != 1 else ''} · "
-                     f"{self.remaining}/{threads} workers · limit {per_host} per host")
+            self.log(f"[gallery-dl] links={self.total} hosts={len(hosts)} "
+                     f"workers={self.remaining}/{threads} per_host={per_host}")
             self.link_activity.clear()
             for process in [self.process, *self.extra_workers]:
                 process.worker_number = self.link_activity.count() + 1
@@ -1583,6 +1588,7 @@ class Window(QMainWindow):
 
     def start_worker(self, process, job):
         process.decoder = codecs.getincrementaldecoder("utf-8")()
+        process.stderr_tail = ""
         if hasattr(sys, "frozen"):
             process.start(str(Path(sys.executable).with_name("ImageGopherWorker.exe")), [])
         else:
@@ -1706,34 +1712,37 @@ class Window(QMainWindow):
         now = monotonic()
         minutes, seconds = divmod(int(now - self.link_started), 60)
         stats = (
-            f"{self.files_saved:,} saved · {self.files_skipped:,} skipped · "
-            f"{self.link_failures} failed links · {minutes:02}:{seconds:02}")
+            f"{self.files_saved:,} saved - {self.files_skipped:,} skipped - "
+            f"{self.link_failures} failed links - {minutes:02}:{seconds:02}")
         self.link_samples.append((now, self.link_count))
         while self.link_samples[1][0] <= now - 30:
             self.link_samples.popleft()
         since, previous = self.link_samples[0]
         if now > since:
             rate = (self.link_count - previous) / (now - since)
-            stats += f" · {rate:.2f} links/s"
+            stats += f" - {rate:.2f} links/s"
             if rate:
                 remaining = (self.total - self.link_count) / rate
-                stats += f" · ETA {tqdm.format_interval(round(remaining))}"
+                stats += f" - ETA {tqdm.format_interval(round(remaining))}"
         self.progress_text.setText(stats)
         for i, process in enumerate([self.process, *self.extra_workers]):
             idle = int(now - process.last_activity)
             detail = process.detail
             if idle >= 3 and process.state() == QProcess.Running:
-                detail = f"Waiting {idle}s since last update · {detail}"
+                detail = f"Waiting {idle}s since last update - {detail}"
             item = self.link_activity.item(i)
-            item.setText(f"Worker {i + 1} · {detail}")
+            item.setText(f"Worker {i + 1} - {detail}")
             item.setToolTip(detail)
 
     def link_activity_event(self, process, kind, data):
         process.last_activity = monotonic()
         if kind == "link_start":
+            number, url = data
+            process.log_context = f"[worker={process.worker_number} item={number}]"
+            process.warnings = process.errors = 0
             process.saved = process.skipped = 0
-            process.detail = f"Extracting {data[0]}"
-            self.log(f"Worker {process.worker_number} · {process.detail}")
+            process.detail = f"Extracting {url}"
+            self.log(f"{process.log_context} Extracting - {url}")
         elif kind == "file_start":
             process.filename = Path(data[0]).name
             process.detail = f"Downloading {process.filename}"
@@ -1742,7 +1751,7 @@ class Window(QMainWindow):
             size = f"{received / 1048576:.2f} MiB"
             if total:
                 size += f" of {total / 1048576:.2f} MiB ({received * 100 // total}%)"
-            process.detail = f"{size} · {speed / 1024:,.0f} KiB/s · {process.filename}"
+            process.detail = f"{size} - {speed / 1024:,.0f} KiB/s - {process.filename}"
         elif kind == "file_saved":
             self.files_saved += 1
             process.saved += 1
@@ -1757,6 +1766,14 @@ class Window(QMainWindow):
             kind, *data = json.loads(bytes(process.readLine()))
             if kind == "log":
                 self.log(data[0])
+            elif kind == "diagnostic":
+                level, source, message = data
+                if level >= logging.ERROR:
+                    process.errors += 1
+                else:
+                    process.warnings += 1
+                for line in message.splitlines():
+                    logger.log(level, "%s [%s] %s", process.log_context, source, line)
             elif kind in ("google_verification", "yandex_verification", "forum_verification"):
                 provider, instruction = {
                     "google_verification": ("Google Images", "Complete Google's prompt in Chrome."),
@@ -1776,8 +1793,8 @@ class Window(QMainWindow):
                 self.progress.setValue(completed)
                 detail = f"URL {completed + 1}/{total}"
                 if pages:
-                    detail += f" · {pages:,} {'page' if pages == 1 else 'pages'} scanned"
-                self.progress_text.setText(f"{detail} · {checked:,} unique links checked · {supported:,} supported")
+                    detail += f" - {pages:,} {'page' if pages == 1 else 'pages'} scanned"
+                self.progress_text.setText(f"{detail} - {checked:,} unique links checked - {supported:,} supported")
             elif kind == "scan_links_batch":
                 self.links.append_scanned(data[0])
                 self.record_scan_progress(kind)
@@ -1792,10 +1809,12 @@ class Window(QMainWindow):
             elif kind in ("link_start", "file_start", "file_progress", "file_saved", "file_skipped"):
                 self.link_activity_event(process, kind, data)
             elif kind == "link_complete":
-                number, url, status = data
-                process.detail = (f"gallery-dl item {number} · {process.saved} saved · {process.skipped} skipped"
-                                  f" · exit code {status} · {url}")
-                self.log(f"Worker {process.worker_number} · {process.detail}")
+                number, url, status, elapsed = data
+                outcome = "Failed" if status else "Completed"
+                process.detail = (f"{outcome} - elapsed={elapsed:.3f}s saved={process.saved} "
+                                  f"skipped={process.skipped} warnings={process.warnings} "
+                                  f"errors={process.errors} exit={status} - {url}")
+                logger.log(logging.ERROR if status else logging.INFO, "%s %s", process.log_context, process.detail)
                 self.link_count += 1
                 self.link_queue.complete(url)
                 if not self.stopping:
@@ -1803,8 +1822,8 @@ class Window(QMainWindow):
                 if status:
                     self.link_failures += 1
                 self.progress.setValue(self.link_count)
-                self.done = (f"Processed {self.link_count} of {self.total} links · Failed {self.link_failures}"
-                             f" · {self.files_saved} files saved · {self.files_skipped} skipped")
+                self.done = (f"Processed {self.link_count} of {self.total} links - Failed {self.link_failures}"
+                             f" - {self.files_saved} files saved - {self.files_skipped} skipped")
                 self.status.setText(self.done)
             elif kind == "provider":
                 self.active_site = data[0]
@@ -1848,7 +1867,7 @@ class Window(QMainWindow):
                 if self.capability == "Search":
                     entry = self.history_list.itemWidget(self.history_list.item(0))
                     entry.findChild(QLabel, "results").setText(f"{self.grid.count():,}")
-                self.log(f"Indexed {self.grid.count()}  {image['url']}")
+                self.log(f"Indexed {self.grid.count()} - {image['url']}")
                 self.update_actions()
                 self.status.setText(f"{self.grid.count()} images indexed")
             elif kind == "indexed":
@@ -1868,26 +1887,32 @@ class Window(QMainWindow):
                     self.update_actions()
                 else:
                     self.skipped += 1
-                    self.log(f"Skipped ({data[1]})  {data[2]}")
+                    self.log(f"Skipped ({data[1]}) - {data[2]}")
                 self.status.setText(f"Downloading {self.total - len(self.pending)} / {self.total}")
             elif kind == "downloaded":
                 self.done = f"Saved {self.total - self.skipped} to {data[0]}"
                 if self.skipped:
-                    self.done += f" · Skipped {self.skipped}"
+                    self.done += f" - Skipped {self.skipped}"
 
     def log(self, text):
         logger.info(text)
 
     def stderr(self, process):
         text = process.decoder.decode(bytes(process.readAllStandardError()))
-        if self.action == "download_links":
-            self.output.appendPlainText(f"Worker {process.worker_number} · {text.rstrip()}")
-            return
         if self.action == "visit":
             self.visit_stderr += text
-        self.output.moveCursor(QTextCursor.End)
-        self.output.insertPlainText(text)
-        self.output.ensureCursorVisible()
+        *lines, process.stderr_tail = (process.stderr_tail + text).split("\n")
+        for line in lines:
+            self.log_stderr(process, line.rstrip("\r"))
+
+    def flush_stderr(self, process):
+        tail = process.stderr_tail + process.decoder.decode(b"", final=True)
+        if tail:
+            self.log_stderr(process, tail)
+
+    def log_stderr(self, process, line):
+        source = f"worker={process.worker_number}" if self.action == "download_links" else self.action
+        logger.warning("[%s] [stderr] %s", source, line)
 
     def worker_finished(self, code):
         self.exit_code |= code
@@ -1932,7 +1957,7 @@ class Window(QMainWindow):
         self.controls(False)
         if self.action == "scan_links" and (self.stopping or code):
             reason = "Stopped" if self.stopping else f"Worker exit code {code}"
-            self.status.setText(f"{reason} · {len(self.links.urls)} supported links retained")
+            self.status.setText(f"{reason} - {len(self.links.urls)} supported links retained")
         elif self.stopping:
             self.status.setText("Stopped")
         elif self.action == "visit" and code:
@@ -1941,18 +1966,20 @@ class Window(QMainWindow):
             if self.active_site and self.document_status not in (401, 404) and not http_error:
                 self.set_last_used(self.active_site, "failing")
             location = f" at {self.active_site}" if self.active_site else ""
-            self.status.setText(f"Search stopped{location} · {self.visit_count} indexed · Worker exit code {code}")
+            self.status.setText(f"Search stopped{location} - {self.visit_count} indexed - Worker exit code {code}")
             if self.unvisited:
                 self.log("Not searched: " + ", ".join(self.unvisited))
         elif self.action == "download" and code:
             saved = self.total - len(self.pending) - self.skipped
-            self.status.setText(f"Download stopped · {saved} saved · {self.skipped} skipped · "
-                                f"{len(self.pending)} pending · Worker exit code {code}")
+            self.status.setText(f"Download stopped - {saved} saved - {self.skipped} skipped - "
+                                f"{len(self.pending)} pending - Worker exit code {code}")
         elif self.action == "download_links" and code:
-            self.status.setText(f"{self.done} · Worker exit code {code}")
+            self.status.setText(f"{self.done} - Worker exit code {code}")
         else:
             self.status.setText(self.done if code == 0 else f"Worker exit code {code}")
-        self.log(self.status.text())
+        elapsed = monotonic() - self.job_started
+        logger.log(logging.ERROR if code and not self.stopping else logging.INFO,
+                   "[%s] Finished - elapsed=%.3fs exit=%d - %s", self.action, elapsed, code, self.status.text())
         if self.action == "scan_links" and not self.stopping and code == 0 and self.links.auto_download.isChecked():
             self.links.download.click()
 
