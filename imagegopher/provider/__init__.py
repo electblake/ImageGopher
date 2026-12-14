@@ -23,6 +23,7 @@ BELLAZON = "Bellazon"
 LISTAL = "Listal"
 BUNKR = "Bunkr"
 PORNGIFPIC = "PornGIFPic"
+TUMBLR = "Tumblr"
 WEB = "Web page"
 ENABLED = "Enabled providers"
 SITES = {
@@ -49,6 +50,7 @@ SITES = {
     LISTAL: "https://www.listal.com/",
     BUNKR: "https://bunkr.cr/",
     PORNGIFPIC: "https://www.porngifpic.com/",
+    TUMBLR: "https://www.tumblr.com/",
 }
 FORUM_ONLY = {IMAGEFAP, PHUN, PICTOA, PINTEREST, BELLAZON, BUNKR, LISTAL, REDDIT, SCROLLLER}
 AUTOMATIC = frozenset(SITES) - {VIPER, FAMOUSBOARD} - FORUM_ONLY
@@ -71,8 +73,8 @@ def target(provider, query, providers):
         return site, SITES[REDGIFS] + "gifs/" + quote(query, safe="")
     if provider == PORNGIFPIC:
         return site, SITES[PORNGIFPIC] + "search/" + quote(query, safe="")
-    if provider == STARTPAGE:
-        # Startpage submits the query with the browser session's form fields.
+    if provider in (STARTPAGE, TUMBLR):
+        # These providers submit the formatted term through their own search interface.
         return site, query
     base, params = {
         KAGI: ("https://kagi.com/images", {"q": query}),

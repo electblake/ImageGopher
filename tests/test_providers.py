@@ -171,6 +171,7 @@ class ProviderTests(unittest.TestCase):
                 "www.erome.com": "Search, Links, Forums, Video",
                 "imgur.com": "Search, Links, Forums, Video",
                 "www.porngifpic.com": "Search, Links",
+                "www.tumblr.com": "Search, Links, Forums, Video",
                 "www.bellazon.com": "Links, Forums",
                 "www.listal.com": "Links, Forums",
                 "bunkr.cr": "Links, Forums",
@@ -196,6 +197,14 @@ class ProviderTests(unittest.TestCase):
         host.setCheckState(Qt.Checked)
         self.assertNotIn("viper.to", window.selected_hosts())
         self.assertEqual(window.provider.findData("viper.to"), -1)
+
+    def test_tumblr_blog_links_identify_the_provider(self):
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        window.links.input.setPlainText("https://photos.tumblr.com/post/123/title")
+        self.assertEqual(window.missing_link_providers(), ["www.tumblr.com"])
+        window.links.input.setPlainText("https://tumblr.com.example.org/post/123")
+        self.assertEqual(window.missing_link_providers(), [])
 
     def test_link_warning_combines_new_and_disabled_providers(self):
         window = Window(no_profile=True)

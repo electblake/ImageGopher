@@ -1610,6 +1610,8 @@ class Window(QMainWindow):
         hosts = {QUrl(url).host().removeprefix("www.") for url in self.links.inputs}
         if any(image_domain(host).startswith("pinterest.") for host in hosts):
             hosts.add("pinterest.com")
+        if any(host.endswith(".tumblr.com") for host in hosts):
+            hosts.add("tumblr.com")
         return [site for site, (name, _) in self.catalog.items()
                 if PROVIDERS[name].supports_links and site.removeprefix("www.") in hosts
                 and (site not in self.added_sites or self.added_sites[site].host.checkState() != Qt.Checked)]
