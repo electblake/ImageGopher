@@ -69,9 +69,14 @@ class ThumbnailTests(unittest.TestCase):
         original = render()
         item.setSelected(True)
         selected = render()
-        self.assertEqual(selected.pixelColor(selected.width() // 2, 2).name(), "#0054b4")
-        self.assertEqual(selected.pixelColor(selected.width() - 16, 10).name(), "#0054b4")
-        self.assertEqual(selected.pixelColor(selected.width() - 18, 19).name(), "#ffffff")
+        scale = selected.devicePixelRatio()
+        self.assertEqual(selected.pixelColor(selected.width() // 2, round(2 * scale)).name(), "#0054b4")
+
+        def badge_color(right, top):
+            return selected.pixelColor(selected.width() - round(right * scale), round(top * scale)).name()
+
+        self.assertEqual(badge_color(16, 10), "#0054b4")
+        self.assertEqual(badge_color(15, 16), "#ffffff")
         self.assertEqual(item.text(), label)
         item.setSelected(False)
         self.assertEqual(render(), original)
