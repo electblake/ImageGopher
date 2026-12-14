@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QGroupBox, QListWidgetItem
+from PySide6.QtWidgets import QApplication, QGroupBox, QListWidgetItem, QPushButton
 
 from imagegopher.app import Window
 from imagegopher.worker import main
@@ -29,6 +29,24 @@ class ActivityTests(unittest.TestCase):
         self.process.canReadLine.side_effect = [True, False]
         self.process.readLine.return_value = json.dumps(values).encode()
         self.window.events(self.process)
+
+    def test_scroll_to_bottom_resumes_following_activity(self):
+        w = self.window
+        w.show()
+        self.app.processEvents()
+        w.activity_message.emit("\n".join(map(str, range(500))))
+        scrollbar = w.output.verticalScrollBar()
+        scrollbar.setValue(0)
+        w.activity_message.emit("Still working")
+        self.assertLess(scrollbar.value(), scrollbar.maximum())
+
+        buttons = w.activity_dock.findChildren(QPushButton)
+        next(b for b in buttons if b.text() == "Scroll to Bottom").click()
+        bottom = scrollbar.maximum()
+        self.assertEqual(scrollbar.value(), bottom)
+        w.activity_message.emit("Next update")
+        self.assertGreater(scrollbar.maximum(), bottom)
+        self.assertEqual(scrollbar.value(), scrollbar.maximum())
 
     def test_activity_follows_logs_and_search_without_known_total(self):
         w = self.window

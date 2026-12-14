@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added **Scroll to Bottom** to **Activity** to jump to the latest log entry and resume following progress.
 - Added Tumblr image searches to **Search**, multi-image photosets to **Forums**, and Tumblr blog and post detection to **Links**.
 - Added PornGIFPic pin searches to **Search** and support for pin and board URLs in **Links**.
 - Added host filters to **Forums** that work alongside title filters as results arrive.
