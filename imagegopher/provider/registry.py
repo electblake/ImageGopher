@@ -1,4 +1,6 @@
-from . import BING, DUCK, FAMOUSBOARD, FLICKR, GOOGLE, IMAGEFAP, KAGI, PHUN, PICTOA, PINTEREST, SITES, VIPER, WEB, YANDEX
+from . import (BAIDU, BING, DUCK, FAMOUSBOARD, FLICKR, GOOGLE, IMAGEFAP, KAGI, PHUN, PICTOA,
+               PINTEREST, SITES, STARTPAGE, VIPER, WEB, YANDEX)
+from .baidu import Baidu
 from .bing import Bing
 from .duckduckgo import DuckDuckGo
 from .flickr import Flickr
@@ -8,6 +10,7 @@ from .kagi import Kagi
 from .phun import Phun
 from .pictoa import Pictoa
 from .pinterest import Pinterest
+from .startpage import Startpage
 from .vbulletin import VBulletin
 from .web import WebPage
 from .yandex import Yandex
@@ -19,6 +22,8 @@ PROVIDERS = {
     FLICKR: Flickr(),
     DUCK: DuckDuckGo(),
     BING: Bing(),
+    BAIDU: Baidu(),
+    STARTPAGE: Startpage(),
     YANDEX: Yandex(),
     VIPER: VBulletin(SITES[VIPER], visible=False),
     FAMOUSBOARD: VBulletin(SITES[FAMOUSBOARD], visible=True),

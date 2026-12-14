@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added Baidu Images and Startpage Images to **Search**, with previews and full-resolution image downloads.
 - Added a **Quote queries** setting for each search provider. Quoting defaults to off for FamousBoard and Pictoa and on for all other providers.
 - Added Phun thread searches and Pictoa album searches to **Forums**.
 - Added **Forums** to search all enabled providers with the shared query, filter results by title, and send selected threads, galleries, and boards to Links.

@@ -5,6 +5,8 @@ GOOGLE = "Google Images"
 FLICKR = "Flickr"
 DUCK = "DuckDuckGo Images"
 BING = "Bing Images"
+BAIDU = "Baidu Images"
+STARTPAGE = "Startpage Images"
 YANDEX = "Yandex Images"
 VIPER = "Viper"
 FAMOUSBOARD = "FamousBoard"
@@ -20,6 +22,8 @@ SITES = {
     FLICKR: "https://www.flickr.com/",
     DUCK: "https://duckduckgo.com/",
     BING: "https://www.bing.com/images",
+    BAIDU: "https://image.baidu.com/",
+    STARTPAGE: "https://www.startpage.com/",
     YANDEX: "https://yandex.com/images/",
     VIPER: "https://viper.to/",
     FAMOUSBOARD: "https://www.famousboard.com/",
@@ -42,10 +46,14 @@ def target(provider, query, providers):
         return urlsplit(query).hostname, query
     site = urlsplit(SITES[provider]).hostname
     query = format_query(query, providers[site])
+    if provider == STARTPAGE:
+        # Startpage submits the query with the browser session's form fields.
+        return site, query
     base, params = {
         KAGI: ("https://kagi.com/images", {"q": query}),
         GOOGLE: ("https://www.google.com/search", {"udm": 2, "q": query}),
         BING: ("https://www.bing.com/images/search", {"q": query}),
+        BAIDU: (SITES[BAIDU] + "search/index", {"tn": "baiduimage", "fm": "result", "ie": "utf-8", "word": query}),
         YANDEX: ("https://yandex.com/images/search", {"text": query}),
         FLICKR: ("https://www.flickr.com/search/", {"text": query}),
         PINTEREST: (SITES[PINTEREST] + "search/pins/", {"q": query, "rs": "content_type_filter", "filter_location": 1}),
