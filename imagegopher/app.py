@@ -643,6 +643,8 @@ class Window(QMainWindow):
         self.grid.itemDoubleClicked.connect(self.open_source)
         body.addWidget(self.grid, 1)
         self.links = LinksTab()
+        self.links.auto_download.setChecked(self.settings.value("links/auto_download", False, type=bool))
+        self.links.auto_download.toggled.connect(lambda checked: self.settings.setValue("links/auto_download", checked))
         self.tabs.addTab(self.links, "Links")
         self.links.scan_requested.connect(self.start_scan_links)
         self.links.check_requested.connect(self.start_check_links)
@@ -1938,6 +1940,8 @@ class Window(QMainWindow):
         else:
             self.status.setText(self.done if code == 0 else f"Worker exit code {code}")
         self.log(self.status.text())
+        if self.action == "scan_links" and not self.stopping and code == 0 and self.links.auto_download.isChecked():
+            self.links.download.click()
 
     def closeEvent(self, event):
         if self.temporary_profile is None:

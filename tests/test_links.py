@@ -357,7 +357,16 @@ class LinksTests(unittest.TestCase):
         self.assertEqual(window.process.exitCode(), 0, window.output.toPlainText())
         self.assertEqual((self.root / "My-Photos/127001/new-photo.gif").read_bytes(), body)
 
-    def test_check_and_download_without_profile_or_search_history(self):
+    def test_auto_download_setting_persists_between_sessions(self):
+        self.enterContext(patch("imagegopher.app.ROOT", self.root))
+        self.enterContext(patch("imagegopher.app.user_config_path", return_value=self.root))
+        for expected in (False, True, False):
+            window = Window()
+            self.assertEqual(window.links.auto_download.isChecked(), expected)
+            window.links.auto_download.click()
+            window.close()
+
+    def image_server(self):
         body = b"GIF89a" + bytes(100)
         requests = []
 
@@ -374,13 +383,41 @@ class LinksTests(unittest.TestCase):
         thread.start()
         self.addCleanup(thread.join)
         self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}/images", requests, body
+
+    def test_scan_automatically_downloads_all_supported_links(self):
+        base, requests, body = self.image_server()
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        window.tabs.setCurrentWidget(window.links)
+        window.path.setText(str(self.root))
+        window.folder_format.setText("{site}/{query}")
+        window.download_threads.setValue(1)
+        tab = window.links
+        tab.query.setText("Scanned")
+        urls = [f"{base}/first.gif", f"{base}/second.gif"]
+        tab.input.setPlainText("\n".join(urls))
+        self.assertFalse(tab.auto_download.isChecked())
+        tab.auto_download.click()
+        tab.scan.click()
+        self.assertTrue(window.process.waitForFinished(15000))
+        self.assertEqual(tab.selected(), urls)
+        self.assertEqual(window.action, "download_links", window.output.toPlainText())
+        self.assertTrue(window.process.waitForFinished(15000))
+        self.assertEqual(window.process.exitCode(), 0, window.output.toPlainText())
+        self.assertCountEqual(requests, ["/images/first.gif", "/images/second.gif"])
+        for name in ("first.gif", "second.gif"):
+            self.assertEqual((self.root / "127.0.0.1/Scanned" / name).read_bytes(), body)
+
+    def test_check_and_download_without_profile_or_search_history(self):
+        base, requests, body = self.image_server()
         window = Window(no_profile=True)
         self.addCleanup(window.close)
         tab = window.links
         window.tabs.setCurrentWidget(tab)
         self.assertFalse(window.history_dock.isHidden())
         self.assertEqual(window.downloads_dock.windowTitle(), "Downloads")
-        url = f"http://127.0.0.1:{server.server_port}/images/photo.gif"
+        url = f"{base}/photo.gif"
         tab.input.setPlainText(f"  {url}  \n\n{url}\nhttps://example.invalid/page\nhttps://imx.to/i/abc123")
         tab.check.click()
         self.assertTrue(window.process.waitForFinished(15000))
