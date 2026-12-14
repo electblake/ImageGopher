@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-13
+
 ### Added
 
 - Added gallery and link scanning, with controls to send gallery results to Links, check URLs, and filter images by domain.
