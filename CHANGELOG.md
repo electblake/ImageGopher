@@ -7,9 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added **Forums** to search all enabled providers with the shared query, filter results by title, and send selected threads and galleries to Links.
+- Added Viper and FamousBoard thread searches and FamousBoard post link scanning.
+- Added ImageFap support for Forums, Links, and Galleries, with a configurable search page size. ImageFap searches stop at the first page without a matching title.
+
 ### Changed
 
 - Replaced **Add site…** with **Add All** and **Remove All** in Manage Image Providers. Both actions include providers hidden by the search filter.
+- Standardized History across all workflows with **Query / URL**, **Results**, and **When** columns.
+- Shared the Chrome verification prompt between Search and Forums. Chrome stays minimized until you bring it forward and minimizes again after FamousBoard verification.
+- Applied provider timeouts and page spacing to thread scans, with a three-second default interval for FamousBoard.
+
+### Fixed
+
+- Kept supported links from completed pages available for download and in History when a scan stopped or a later page failed.
 
 ## [0.6.0] - 2026-12-13
 

@@ -48,7 +48,6 @@ class HistoryTests(unittest.TestCase):
         self.app.processEvents()
         entry = rows.itemWidget(rows.item(0))
         labels = entry.findChildren(QLabel)
-        self.assertTrue(self.window.source_header.isHidden())
         self.assertEqual(len(labels), 3)
         self.assertEqual(labels[0].toolTip(), f"{query} — 2026-12-13 17:20")
         self.assertEqual(self.window.history.itemText(0), labels[0].toolTip())
@@ -58,6 +57,28 @@ class HistoryTests(unittest.TestCase):
             self.assertLess(left.geometry().right(), right.x())
             self.assertAlmostEqual(left.geometry().center().y(), right.geometry().center().y(), delta=1)
         self.assertLess(cells[-1].geometry().right(), rows.viewport().width())
+
+    def test_every_workflow_uses_the_same_history_columns(self):
+        window = self.window
+        window.db.executemany("""
+            INSERT INTO scans(capability, operation, query, inputs, urls, supported)
+            VALUES(?, ?, ?, '["https://example.org/"]', '["a","b"]', '["a"]')""",
+            [("Links", "Check", "Photos"), ("Galleries", "Find", ""), ("Forums", "Viper", "Photos")])
+        window.db.commit()
+        window.setAttribute(Qt.WA_DontShowOnScreen)
+        window.show()
+        rows = window.history_list
+        for tab, title, count in [(window.search_tab, "21", "1"), (window.links, "Photos", "1"),
+                                  (window.galleries, "https://example.org/", "2"), (window.forums, "Photos", "2")]:
+            window.tabs.setCurrentWidget(tab)
+            self.app.processEvents()
+            headers = window.history_dock.widget().findChildren(QLabel, options=Qt.FindDirectChildrenOnly)
+            self.assertEqual([label.text() for label in headers], ["Query / URL", "Results", "When", "History limit"])
+            query, results, age = rows.itemWidget(rows.item(0)).findChildren(QLabel)
+            self.assertEqual(query.toolTip(), f"{title} — {age.toolTip()}")
+            self.assertEqual(results.text(), count)
+            self.assertEqual(results.width(), headers[1].width())
+            self.assertEqual(age.width(), headers[2].width())
 
     def test_limit_per_site_persists_across_restarts(self):
         self.assertEqual(self.window.limit.value(), 500)

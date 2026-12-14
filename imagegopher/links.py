@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
-    QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QListWidget, QListWidgetItem, QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .outputs import image_domain
@@ -12,6 +12,93 @@ from .outputs import image_domain
 
 def input_urls(field):
     return list(dict.fromkeys(line.strip() for line in field.toPlainText().splitlines() if line.strip()))
+
+
+class ForumsTab(QWidget):
+    send_requested = Signal(list)
+
+    def __init__(self):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        search = QHBoxLayout()
+        self.query = QLineEdit()
+        self.query.setAccessibleName("Forums query")
+        self.query.setPlaceholderText("Query")
+        self.query.setClearButtonEnabled(True)
+        self.search = QPushButton("Search")
+        self.stop = QPushButton("Stop")
+        self.stop.setEnabled(False)
+        for widget in (self.query, self.search, self.stop):
+            search.addWidget(widget)
+        layout.addLayout(search)
+        self.filter_titles = QCheckBox("Filter by Query in Titles")
+        self.filter_titles.setChecked(True)
+        layout.addWidget(self.filter_titles)
+        self.results = QListWidget()
+        self.results.setAccessibleName("Forum threads and galleries")
+        self.results.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        layout.addWidget(self.results, 1)
+        bottom = QHBoxLayout()
+        self.summary = QLabel()
+        self.send = QPushButton("Send to Links")
+        bottom.addWidget(self.summary)
+        bottom.addStretch()
+        bottom.addWidget(self.send)
+        layout.addLayout(bottom)
+        self.busy = False
+        self.query.returnPressed.connect(self.search.click)
+        self.query.textChanged.connect(self.reset)
+        self.filter_titles.toggled.connect(self.apply_filter)
+        self.results.itemSelectionChanged.connect(self.update_selection)
+        self.send.clicked.connect(lambda: self.send_requested.emit(self.selected()))
+        self.reset()
+
+    def reset(self):
+        self.entries = []
+        self.results.clear()
+        self.update_selection()
+
+    def keyword(self):
+        return self.query.text().strip().strip('"').strip()
+
+    def show_results(self, entries):
+        self.reset()
+        self.append_results(entries)
+
+    def append_results(self, entries):
+        self.entries.extend(entries)
+        term = self.keyword().casefold()
+        with QSignalBlocker(self.results):
+            for url, title in entries:
+                item = QListWidgetItem(title, self.results)
+                item.setData(Qt.UserRole, url)
+                item.setToolTip(url)
+                item.setSelected(True)
+                item.setHidden(self.filter_titles.isChecked() and term not in title.casefold())
+        self.update_selection()
+
+    def apply_filter(self):
+        term = self.keyword().casefold()
+        for i in range(self.results.count()):
+            item = self.results.item(i)
+            item.setHidden(self.filter_titles.isChecked() and term not in item.text().casefold())
+        self.update_selection()
+
+    def selected(self):
+        items = (self.results.item(i) for i in range(self.results.count()))
+        return [item.data(Qt.UserRole) for item in items if item.isSelected() and not item.isHidden()]
+
+    def update_selection(self):
+        count = len(self.selected())
+        visible = sum(not self.results.item(i).isHidden() for i in range(self.results.count()))
+        self.summary.setText(f"{count} selected · {visible} of {len(self.entries)} results")
+        self.send.setEnabled(bool(count) and not self.busy)
+
+    def controls(self, busy, ready):
+        self.busy = busy
+        self.query.setReadOnly(busy)
+        self.search.setEnabled(bool(self.keyword() and ready and not busy))
+        self.update_selection()
 
 
 class GalleriesTab(QWidget):
@@ -201,6 +288,12 @@ class LinksTab(QWidget):
         self.show_checked(links)
         self.summary.setText(f"Found {len(links)} supported links")
 
+    def append_scanned(self, links):
+        start = len(self.urls)
+        self.urls.extend(links)
+        self.fill_rows(start, links, set(links))
+        self.summary.setText(f"Found {len(self.urls)} supported links")
+
     def show_checked(self, supported):
         matches = set(supported)
         self.row_hosts = [image_domain(urlsplit(url).hostname) if url in matches else None for url in self.urls]
@@ -220,9 +313,14 @@ class LinksTab(QWidget):
         self.host_bar.setWidget(panel)
         self.host_bar.setFixedHeight(panel.sizeHint().height() + self.host_bar.horizontalScrollBar().sizeHint().height())
         self.host_bar.setVisible(bool(counts))
+        self.fill_rows(0, self.urls, matches)
+        self.summary.setText(f"{len(matches)} of {len(self.urls)} supported")
+        self.filter_hosts()
+
+    def fill_rows(self, start, urls, matches):
         with QSignalBlocker(self.results):
             self.results.setRowCount(len(self.urls))
-            for i, url in enumerate(self.urls):
+            for i, url in enumerate(urls, start):
                 status = QTableWidgetItem("Supported" if url in matches else "Unsupported")
                 if url in matches:
                     status.setCheckState(Qt.Checked)
@@ -230,8 +328,6 @@ class LinksTab(QWidget):
                 link.setToolTip(url)
                 self.results.setItem(i, 0, status)
                 self.results.setItem(i, 1, link)
-        self.summary.setText(f"{len(matches)} of {len(self.urls)} supported")
-        self.filter_hosts()
 
     def filter_hosts(self):
         enabled = {host for host, box in self.host_filters.items() if box.isChecked()}

@@ -1,0 +1,212 @@
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, call, patch
+from urllib.parse import parse_qs
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QComboBox
+
+from imagegopher.app import Window
+from imagegopher.backend import browser
+from imagegopher.provider import FAMOUSBOARD, SITES, VIPER
+from imagegopher.provider.registry import PROVIDERS
+from imagegopher.worker import search_forums
+
+
+class ForumTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_search_submits_form_and_follows_session_pager(self):
+        self.check_search_without_challenge(VIPER)
+
+    def test_famousboard_session_without_challenge(self):
+        self.check_search_without_challenge(FAMOUSBOARD)
+
+    def check_search_without_challenge(self, provider):
+        site = SITES[provider]
+        root = Path(self.enterContext(TemporaryDirectory()))
+        context = self.enterContext(browser.browser_context(root, headless=True))
+        submitted = []
+        pages = {
+            "search.php": """
+                <form id="searchform" method="post" action="search.php?do=process">
+                <input type="hidden" name="token" value="session">
+                <input type="checkbox" name="type[]" value="3" checked>
+                <label><input type="checkbox" name="type[]" value="1">Posts</label>
+                <input id="keyword" name="query">
+                <select name="titleonly"><option>All</option><option value="1">Search Titles Only</option></select>
+                <input type="submit" name="dosearch" value="Search Now"></form>""",
+            "search.php?do=process": '<meta http-equiv="refresh" content="0;url=search.php?searchid=712">',
+            "search.php?searchid=712": """
+                <h3 class="searchtitle"><a id="thread_title_1" href="threads/1-A?s=private">A</a></h3>
+                <div class="pagination"><a rel="next" href="threads/1-A/page2">Next thread page</a></div>
+                <div class="pagination"><a rel="next" href="search.php?searchid=712&page=2">Next</a></div>""",
+            "search.php?searchid=712&page=2": """
+                <h3 class="searchtitle"><a id="thread_title_1" href="threads/1-A">A</a></h3>
+                <h3 class="searchtitle"><a id="thread_title_2" href="threads/2-B?highlight=B">B</a></h3>""",
+        }
+
+        def render(route):
+            if route.request.method == "POST":
+                submitted.append(parse_qs(route.request.post_data))
+            route.fulfill(content_type="text/html", body=pages[route.request.url.removeprefix(site)])
+
+        context.route(site + "search.php*", render)
+        emit = Mock()
+        pages = list(PROVIDERS[provider].forum_pages(context.pages[0], "Keira Knightley", {}, emit))
+        emit.assert_not_called()
+        self.assertEqual(submitted, [{"token": ["session"], "type[]": ["1"], "query": ['"Keira Knightley"'],
+                                      "titleonly": ["1"], "dosearch": ["Search Now"]}])
+        self.assertEqual(len(pages), 2)
+        self.assertEqual(pages[1], [[site + "threads/1-A", "A"], [site + "threads/2-B", "B"]])
+
+    def test_famousboard_waits_for_user_submission_in_same_page(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        context = self.enterContext(browser.browser_context(root, headless=True))
+        page = context.pages[0]
+        submitted = []
+
+        def render(route):
+            if route.request.method == "POST":
+                submitted.append(parse_qs(route.request.post_data))
+                route.fulfill(content_type="text/html", body='<meta http-equiv="refresh" content="0;url=?searchid=42">')
+            elif "searchid=" in route.request.url:
+                route.fulfill(content_type="text/html", body="""
+                    <h3 class="searchtitle"><a id="thread_title_221" href="/threads/221-Keira-Knightley">
+                    Keira Knightley</a></h3>""")
+            else:
+                route.fulfill(content_type="text/html", body="""
+                    <form id="searchform" method="post" action="?do=process">
+                    <label><input type="checkbox" name="type[]" value="1">Posts</label>
+                    <input id="keyword" name="query">
+                    <select name="titleonly"><option value="1">Search Titles Only</option></select>
+                    <div style="height:1500px"></div>
+                    <div class="g-recaptcha">Human Verification</div>
+                    <button name="dosearch">Search Now</button></form>""")
+
+        context.route("https://www.famousboard.com/search.php*", render)
+
+        def user_action(event, *args):
+            if event == "forum_verification":
+                self.assertEqual(submitted, [])
+                self.assertTrue(page.locator(".g-recaptcha").evaluate("el => el.getBoundingClientRect().bottom < innerHeight"))
+                page.get_by_role("button", name="Search Now").click()
+
+        emit = Mock(side_effect=user_action)
+        self.assertTrue(PROVIDERS[FAMOUSBOARD].visible)
+        with (patch.object(browser, "browser_pid", return_value=456),
+              patch.object(browser, "minimize_window") as minimize):
+            threads, = PROVIDERS[FAMOUSBOARD].forum_pages(page, "Keira Knightley", {}, emit)
+        minimize.assert_called_once_with(context, page)
+        self.assertEqual(emit.call_args_list, [call("forum_verification", 456), call("forum_submitted")])
+        self.assertEqual(submitted, [{"type[]": ["1"], "query": ['"Keira Knightley"'], "titleonly": ["1"]}])
+        self.assertEqual(threads, [["https://www.famousboard.com/threads/221-Keira-Knightley", "Keira Knightley"]])
+
+    def test_one_query_searches_all_enabled_forums_and_combines_history(self):
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        tab = window.forums
+        window.tabs.setCurrentWidget(tab)
+        self.assertIsNone(tab.findChild(QComboBox))
+        (window.profiles.profile / "Local State").touch()
+        window.added_sites["kagi.com"].host.setCheckState(Qt.Checked)
+        tab.query.setText("Keira Knightley")
+        self.assertFalse(tab.search.isEnabled())
+        for host in ("viper.to", "www.famousboard.com"):
+            window.add_site(host)
+            window.added_sites[host].host.setCheckState(Qt.Checked)
+        window.settings.setValue("providers/viper.to/timeout", 30000)
+        window.settings.setValue("providers/www.famousboard.com/timeout", 45000)
+        with patch.object(window, "start_worker") as start:
+            tab.search.click()
+        job = start.call_args.args[1]
+        self.assertEqual(job.pop("action"), "search_forums")
+        self.assertEqual({k: v["timeout"] for k, v in job["providers"].items()}, {VIPER: 30000, FAMOUSBOARD: 45000})
+        first = ("https://viper.to/threads/1", "Keira Knightley")
+        second = ("https://www.famousboard.com/threads/2", "Keira Knightley")
+        with (patch.object(browser, "search_page") as session,
+              patch.object(PROVIDERS[VIPER], "forum_pages", return_value=[[first]]) as viper,
+              patch.object(PROVIDERS[FAMOUSBOARD], "forum_pages", return_value=[[second]]) as famous,
+              patch("imagegopher.worker.emit") as emit):
+            search_forums(**job)
+            session.assert_called_once_with(str(window.profiles.profile), automatic=True, needs_window=True)
+            page = session.return_value.__enter__.return_value
+            self.assertEqual(page.set_default_timeout.call_args_list, [call(30000), call(45000)])
+            for name, search in ((VIPER, viper), (FAMOUSBOARD, famous)):
+                search.assert_called_once_with(page, "Keira Knightley", job["providers"][name], emit)
+        process = Mock()
+        process.canReadLine.side_effect = [True] * emit.call_count + [False]
+        process.readLine.side_effect = [json.dumps(event.args).encode() for event in emit.call_args_list]
+        window.events(process)
+        window.worker_finished(0)
+        self.assertEqual(tab.selected(), [first[0], second[0]])
+        scan, = window.db.execute("SELECT * FROM scans").fetchall()
+        self.assertEqual(json.loads(scan["inputs"]), ["viper.to", "www.famousboard.com"])
+        tab.query.clear()
+        window.load_scan(scan["id"])
+        tab.send.click()
+        self.assertEqual(window.links.inputs, [first[0], second[0]])
+        window.added_sites["viper.to"].host.setCheckState(Qt.Unchecked)
+        with patch.object(window, "start") as start:
+            tab.search.click()
+            self.assertEqual(list(start.call_args.kwargs["providers"]), [FAMOUSBOARD])
+        window.remove_site("www.famousboard.com")
+        self.assertFalse(tab.search.isEnabled())
+
+    def test_famousboard_prompt(self):
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        process = Mock()
+        process.canReadLine.side_effect = [True, False, True, False]
+        process.readLine.side_effect = [b'["forum_verification", 456]', b'["forum_submitted"]']
+        with patch("imagegopher.app.foreground_chrome") as foreground:
+            window.events(process)
+            foreground.assert_not_called()
+            self.assertTrue(window.verification.isVisible())
+            self.assertIn("Search Now", window.verification.instruction.text())
+            window.verification.show_chrome.click()
+            foreground.assert_called_once_with(456)
+        window.events(process)
+        self.assertFalse(window.verification.isVisible())
+
+    def test_forum_filter_selection_history_and_shared_query(self):
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        tab = window.forums
+        window.tabs.setCurrentWidget(tab)
+        window.add_site("viper.to")
+        (window.profiles.profile / "Local State").touch()
+        window.query.setText('"Keira Knightley"')
+        self.assertFalse(tab.search.isEnabled())
+        window.added_sites["viper.to"].host.setCheckState(Qt.Checked)
+        with patch.object(window, "start_worker") as start:
+            tab.search.click()
+            self.assertEqual(start.call_args.args[1]["query"], "Keira Knightley")
+            self.assertEqual(list(start.call_args.args[1]["providers"]), [VIPER])
+        urls = [f"https://viper.to/threads/{i}" for i in range(3)]
+        threads = list(zip(urls, ["KEIRA KNIGHTLEY", "Other", "New Keira Knightley photos"]))
+        process = Mock()
+        process.canReadLine.side_effect = [True, False]
+        process.readLine.return_value = json.dumps(["forums", threads]).encode()
+        window.events(process)
+        window.worker_finished(0)
+        self.assertEqual(tab.selected(), [urls[0], urls[2]])
+        tab.filter_titles.click()
+        self.assertEqual(tab.selected(), urls)
+        tab.filter_titles.click()
+        tab.results.item(0).setSelected(False)
+        window.links.input.setPlainText("https://example.org/")
+        tab.send.click()
+        self.assertIs(window.tabs.currentWidget(), window.links)
+        self.assertEqual(window.links.inputs, ["https://example.org/", urls[2]])
+        window.links.query.setText("Another")
+        self.assertEqual(tab.query.text(), "Another")
+        self.assertFalse(tab.send.isEnabled())
+        window.tabs.setCurrentWidget(tab)
+        window.load_scan(window.db.execute("SELECT id FROM scans").fetchone()[0])
+        self.assertEqual(tab.selected(), [urls[0], urls[2]])
+        self.assertEqual(window.links.query.text(), '"Keira Knightley"')

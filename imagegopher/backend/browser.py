@@ -55,13 +55,17 @@ def search_page(profile, automatic, needs_window):
         # Opening another tab restores minimized Chrome on Windows.
         page = context.pages[0]
         if automatic and needs_window:
-            cdp = context.new_cdp_session(page)
-            window = cdp.send("Browser.getWindowForTarget")
-            cdp.send("Browser.setWindowBounds", {
-                "windowId": window["windowId"], "bounds": {"windowState": "minimized"},
-            })
-            cdp.detach()
+            minimize_window(context, page)
         yield page
+
+
+def minimize_window(context, page):
+    cdp = context.new_cdp_session(page)
+    window = cdp.send("Browser.getWindowForTarget")
+    cdp.send("Browser.setWindowBounds", {
+        "windowId": window["windowId"], "bounds": {"windowState": "minimized"},
+    })
+    cdp.detach()
 
 
 def browser_pid(page):
@@ -77,6 +81,7 @@ def storage_state(profile):
 
 
 class Provider:
+    supports_forums = False
     supports_search = True
     supports_links = False
     supports_galleries = False

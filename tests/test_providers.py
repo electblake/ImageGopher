@@ -98,7 +98,9 @@ class ProviderTests(unittest.TestCase):
                 dialog.buttons[site].click()
             workflows = {
                 "www.flickr.com": "Search, Links, Galleries",
-                "viper.to": "Links, Galleries",
+                "viper.to": "Links, Galleries, Forums",
+                "www.famousboard.com": "Links, Galleries, Forums",
+                "www.imagefap.com": "Links, Galleries, Forums",
             }.get(site, "Search")
             row = window.added_sites[site].host.row()
             details = f"{window.catalog[site][0]}\n{site}\nSupports: {workflows}"
@@ -202,14 +204,14 @@ class ProviderTests(unittest.TestCase):
         window.links.input.setPlainText("https://viper.to/threads/12345-title")
         with patch.object(window, "start") as start:
             window.links.scan.click()
-            self.assertEqual(start.call_args.kwargs["providers"], [VIPER])
+            self.assertEqual(start.call_args.kwargs["providers"], {VIPER: window.provider_settings("viper.to")})
             host.setCheckState(Qt.Unchecked)
             window.links.scan.click()
-            self.assertEqual(start.call_args.kwargs["providers"], [])
+            self.assertEqual(start.call_args.kwargs["providers"], {})
             host.setCheckState(Qt.Checked)
             window.remove_site("viper.to")
             window.links.scan.click()
-            self.assertEqual(start.call_args.kwargs["providers"], [])
+            self.assertEqual(start.call_args.kwargs["providers"], {})
 
     def test_empty_selection_and_custom_site_persist_independently_of_history(self):
         self.enterContext(patch("imagegopher.app.ROOT", self.root))
@@ -355,7 +357,7 @@ class ProviderTests(unittest.TestCase):
             QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=pos)
             QTest.mouseDClick(table.viewport(), Qt.LeftButton, pos=pos)
             self.assertIs(window.tabs.currentWidget(), window.provider_tabs["kagi.com"])
-            self.assertEqual(window.tabs.count(), 4)
+            self.assertEqual(window.tabs.count(), 5)
 
     def test_provider_menu_and_tab_open_profile_at_provider_homepage(self):
         self.enterContext(patch("imagegopher.app.ROOT", self.root))
@@ -457,15 +459,17 @@ class ProviderTests(unittest.TestCase):
         window.add_site("www.google.com")
         tabs = window.tabs
         bar = tabs.tabBar()
-        self.assertEqual(tabs.count(), 3)
+        self.assertEqual(tabs.count(), 4)
         self.assertTrue(tabs.isMovable())
         self.assertEqual(tabs.tabText(0), "Search")
         self.assertEqual(tabs.tabText(1), "Links")
         self.assertEqual(tabs.tabText(2), "Galleries")
+        self.assertEqual(tabs.tabText(3), "Forums")
         for side in QTabBar.ButtonPosition:
             self.assertIsNone(bar.tabButton(0, side))
             self.assertIsNone(bar.tabButton(1, side))
             self.assertIsNone(bar.tabButton(2, side))
+            self.assertIsNone(bar.tabButton(3, side))
         window.edit_provider("kagi.com")
         fields = tabs.currentWidget().findChildren(QSpinBox)
         for field, value in zip(fields, [45000, 250, 1000], strict=True):
@@ -473,11 +477,11 @@ class ProviderTests(unittest.TestCase):
         window.edit_provider("www.google.com")
         self.assertEqual(tabs.currentWidget().findChild(QSpinBox).value(), 120000)
         window.edit_provider("kagi.com")
-        self.assertEqual(tabs.count(), 5)
+        self.assertEqual(tabs.count(), 6)
         close, = [bar.tabButton(tabs.currentIndex(), side) for side in QTabBar.ButtonPosition
                   if bar.tabButton(tabs.currentIndex(), side)]
         close.click()
-        self.assertEqual(tabs.count(), 4)
+        self.assertEqual(tabs.count(), 5)
         window.edit_provider("kagi.com")
         self.assertEqual([f.value() for f in tabs.currentWidget().findChildren(QSpinBox)],
                          [45000, 250, 1000])
@@ -491,7 +495,7 @@ class ProviderTests(unittest.TestCase):
     def test_google_verification_dialog_targets_search_browser_and_closes(self):
         window = Window(no_profile=True)
         self.addCleanup(window.close)
-        dialog = window.google_verification
+        dialog = window.verification
         process = Mock()
         process.canReadLine.side_effect = [True, False, True, False]
         process.readLine.side_effect = [b'["google_verification", 456]', b'["google_verified"]']

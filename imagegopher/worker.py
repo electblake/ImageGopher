@@ -228,36 +228,73 @@ def scan_links(profile, links, providers):
     from .backend.gallery_dl import check_links, supports_url
 
     # Provider discovery takes precedence over gallery-dl's thread extractors.
-    scanners = [scanner for name, scanner in LINK_SCANNERS.items() if name in providers]
-    candidates = {}
+    scanners = [(name, scanner) for name, scanner in LINK_SCANNERS.items() if name in providers]
+    seen = set()
+    supported = []
+    direct = []
+
+    def publish(matches):
+        if matches:
+            supported.extend(matches)
+            emit("scan_links_batch", matches)
+
+    def collect(links):
+        new = [url for url in dict.fromkeys(links) if url not in seen]
+        seen.update(new)
+        publish(check_links(new))
+
+    def log(message):
+        emit("log", message)
+
     scanned = set()
     with ExitStack() as stack:
         page = None
         for url in links:
-            for scanner in scanners:
+            for name, scanner in scanners:
                 if target_url := scanner.scan_target(url):
                     break
             else:
                 if supports_url(url):
-                    candidates[url] = None
+                    if url not in seen:
+                        seen.add(url)
+                        direct.append(url)
                     continue
                 scanner = None
                 target_url = url
             if target_url in scanned:
                 continue
             scanned.add(target_url)
+            publish(direct)
+            direct = []
             emit("log", f"Scanning {target_url}")
             if page is None:
                 context = stack.enter_context(browser.browser_context(profile, headless=True))
                 page = context.pages[0]
             if scanner is None:
-                candidates.update(dict.fromkeys(browser.page_links(page, url)))
+                collect(browser.page_links(page, url))
             else:
-                for address, discovered in scanner.pages(page, target_url):
-                    candidates.update(dict.fromkeys(discovered))
-                    emit("log", f"Found {len(discovered)} post links on {address}")
-    emit("log", f"Checking {len(candidates)} unique links with gallery-dl")
-    return check_links(list(candidates))
+                settings = providers[name]
+                page.set_default_timeout(settings["timeout"])
+                for address, discovered in scanner.pages(page, target_url, log, settings["index_interval"]):
+                    collect(discovered)
+                    log(f"Found {len(discovered)} post links on {address} · {len(supported)} supported so far")
+        publish(direct)
+    log(f"Checked {len(seen)} unique links with gallery-dl")
+    return supported
+
+
+def search_forums(profile, providers, query):
+    needs_window = any(PROVIDERS[name].visible for name in providers)
+    seen = set()
+    with browser.search_page(profile, automatic=True, needs_window=needs_window) as page:
+        for name, settings in providers.items():
+            emit("log", f"Searching {name}")
+            page.set_default_timeout(settings["timeout"])
+            for number, entries in enumerate(PROVIDERS[name].forum_pages(page, query, settings, emit), 1):
+                batch = {url: title for url, title in entries if url not in seen}
+                seen.update(batch)
+                emit("forums", list(batch.items()))
+                emit("log", f"{name} page {number} · {len(batch)} new results")
 
 
 def main():
@@ -278,7 +315,8 @@ def main():
     if action in ("scan_links", "check_links"):
         links = [url for url in job["links"] if url.startswith(("https://", "http://"))]
         if action == "scan_links":
-            emit("scanned", scan_links(Path(job["profile"]), links, job["providers"]))
+            scan_links(Path(job["profile"]), links, job["providers"])
+            emit("scanned")
         else:
             from .backend.gallery_dl import check_links
 
@@ -295,6 +333,9 @@ def main():
         raise SystemExit(download_batch(job["links"], directories, root / "download-locks", emit,
                                         resolve_conflicts, job["names"]))
     profile = Path(job.pop("profile"))
+    if action == "search_forums":
+        search_forums(profile, **job)
+        return
     if action == "browser":
         browser.open_browser(profile, job["url"])
         return

@@ -1,10 +1,11 @@
-from . import BING, DUCK, FLICKR, GOOGLE, KAGI, VIPER, WEB, YANDEX
+from . import BING, DUCK, FAMOUSBOARD, FLICKR, GOOGLE, IMAGEFAP, KAGI, SITES, VIPER, WEB, YANDEX
 from .bing import Bing
 from .duckduckgo import DuckDuckGo
 from .flickr import Flickr
 from .google import Google
+from .imagefap import ImageFap
 from .kagi import Kagi
-from .viper import Viper
+from .vbulletin import VBulletin
 from .web import WebPage
 from .yandex import Yandex
 
@@ -16,8 +17,10 @@ PROVIDERS = {
     DUCK: DuckDuckGo(),
     BING: Bing(),
     YANDEX: Yandex(),
-    VIPER: Viper(),
+    VIPER: VBulletin(SITES[VIPER], visible=False),
+    FAMOUSBOARD: VBulletin(SITES[FAMOUSBOARD], visible=True),
+    IMAGEFAP: ImageFap(),
     WEB: WebPage(),
 }
 
-LINK_SCANNERS = {VIPER: PROVIDERS[VIPER]}
+LINK_SCANNERS = {name: PROVIDERS[name] for name in (VIPER, FAMOUSBOARD)}

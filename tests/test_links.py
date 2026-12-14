@@ -12,8 +12,8 @@ from PySide6.QtWidgets import QApplication, QPushButton
 from imagegopher.app import Window
 from imagegopher.backend import browser
 from imagegopher.links import LinksTab
-from imagegopher.provider import VIPER
-from imagegopher.provider.viper import Viper
+from imagegopher.provider import FAMOUSBOARD, SITES, VIPER
+from imagegopher.provider.registry import LINK_SCANNERS
 from imagegopher.outputs import NameOptions, link_batches, link_directories
 from imagegopher.worker import scan_links
 
@@ -78,17 +78,24 @@ class LinksTests(unittest.TestCase):
     def test_supported_post_and_direct_image_do_not_open_chrome(self):
         links = ["https://viper.to/threads/12345-title?p=123#post123", "https://example.org/picture.jpg"]
         with patch("imagegopher.backend.browser.browser_context") as context:
-            self.assertEqual(scan_links(self.root, links, [VIPER]), links)
+            self.assertEqual(scan_links(self.root, links, {VIPER: dict(timeout=5000, index_interval=0)}), links)
             thread = "https://viper.to/threads/12345-title"
-            self.assertEqual(scan_links(self.root, [thread], []), [thread])
+            self.assertEqual(scan_links(self.root, [thread], {}), [thread])
         context.assert_not_called()
 
     def test_thread_with_empty_title_uses_viper_pagination(self):
         url = "https://viper.to/threads/603-"
-        self.assertEqual(Viper().scan_target(url), url)
+        self.assertEqual(LINK_SCANNERS[VIPER].scan_target(url), url)
 
     def test_viper_scans_thread_once_from_any_page_before_extractor_matching(self):
-        thread = "https://viper.to/threads/3996309-Kiernan-Shipka"
+        self.check_thread_scan(VIPER, "threads/3996309-Kiernan-Shipka")
+
+    def test_famousboard_scans_thread_once_from_any_page(self):
+        self.check_thread_scan(FAMOUSBOARD, "threads/221-Keira-Knightley")
+
+    def check_thread_scan(self, provider, path):
+        site = SITES[provider]
+        thread = site + path
         visited = []
 
         def render(route):
@@ -97,8 +104,9 @@ class LinksTests(unittest.TestCase):
             next_page = {thread: "/page2", thread + "/page2": "/page3"}
             pager = ""
             if url in next_page:
-                pager = f'<form class="pagination"><a rel="next" href="{thread}{next_page[url]}?s=abc">Next</a></form>'
+                pager = f'<form class="pagination"><a rel="next" href="{path}{next_page[url]}?s=abc">Next</a></form>'
             route.fulfill(content_type="text/html", body=f'''
+                <base href="{site}">
                 <a href="https://example.org/navigation.jpg">Navigation</a>
                 <div id="post_message_123"><blockquote class="postcontent">
                   <a href="https://example.org/common.jpg">Repeated</a>
@@ -107,10 +115,11 @@ class LinksTests(unittest.TestCase):
                 </blockquote></div>{pager}''')
 
         with browser.browser_context(self.root, headless=True) as context:
-            context.route("https://viper.to/threads/**", render)
+            context.route(site + "threads/**", render)
             with patch("imagegopher.backend.browser.browser_context") as session, patch("imagegopher.worker.emit"):
                 session.return_value.__enter__.return_value = context
-                found = scan_links(self.root, [thread + "/page44", thread + "/page2", thread], [VIPER])
+                settings = {provider: dict(timeout=5000, index_interval=0)}
+                found = scan_links(self.root, [thread + "/page11", thread + "/page2", thread], settings)
         self.assertEqual(visited, [thread, thread + "/page2", thread + "/page3"])
         self.assertEqual(found, ["https://example.org/common.jpg", "https://example.org/1.png",
                                  "https://example.org/2.png", "https://example.org/3.png"])

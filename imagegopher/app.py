@@ -31,9 +31,9 @@ from superqt import QRangeSlider
 from tqdm import tqdm
 
 from .library import ROOT, library
-from .links import GalleriesTab, LinksTab
+from .links import ForumsTab, GalleriesTab, LinksTab
 from .outputs import NameOptions, collection_query, link_batches
-from .provider import AUTOMATIC, ENABLED, KAGI, SITES, WEB
+from .provider import AUTOMATIC, ENABLED, FAMOUSBOARD, IMAGEFAP, KAGI, SITES, WEB
 from .provider.registry import PROVIDERS
 from .updates import UpdateDialog
 
@@ -69,18 +69,20 @@ def foreground_chrome(pid):
 
 
 class VerificationDialog(QDialog):
-    def __init__(self, parent, provider):
+    def __init__(self, parent):
         super().__init__(parent)
-        self.setWindowTitle(f"{provider} Images verification")
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel(f"Complete {provider}'s prompt in Chrome.\n"
-                                "The search will resume automatically."))
+        self.instruction = QLabel()
+        layout.addWidget(self.instruction)
         self.show_chrome = QPushButton("Bring Chrome to foreground")
         self.show_chrome.clicked.connect(lambda: foreground_chrome(self.pid))
         layout.addWidget(self.show_chrome)
 
-    def show_for(self, pid):
+    def show_for(self, pid, provider, instruction):
         self.pid = pid
+        self.setWindowTitle(f"{provider} verification")
+        self.instruction.setText(instruction + "\nThe search will resume automatically.")
+        self.adjustSize()
         self.show()
 
 
@@ -392,7 +394,19 @@ class ProviderRow:
 class CapabilityDelegate(QStyledItemDelegate):
     def __init__(self, table):
         super().__init__(table)
+        bubbles = QPixmap(32, 32)
+        bubbles.fill(Qt.transparent)
+        with QPainter(bubbles) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor("#4698dc"))
+            painter.drawRoundedRect(1, 3, 22, 15, 4, 4)
+            painter.drawRect(5, 16, 4, 6)
+            painter.setBrush(QColor("#85c9fc"))
+            painter.drawRoundedRect(11, 13, 20, 13, 4, 4)
+            painter.drawRect(23, 25, 4, 5)
         self.icons = {
+            "Forums": QIcon(bubbles),
             "Search": QIcon.fromTheme(QIcon.ThemeIcon.SystemSearch),
             "Links": QIcon.fromTheme(QIcon.ThemeIcon.InsertLink),
             "Galleries": QIcon.fromTheme(QIcon.ThemeIcon.CameraPhoto),
@@ -420,6 +434,8 @@ def set_provider_row(table, row, name, site, first, second):
         workflows.append("Links")
     if provider.supports_galleries:
         workflows.append("Galleries")
+    if provider.supports_forums:
+        workflows.append("Forums")
     supports = QTableWidgetItem()
     supports.setData(Qt.UserRole, workflows)
     supports.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
@@ -588,6 +604,11 @@ class Window(QMainWindow):
         self.galleries.scan_requested.connect(self.start_scan_galleries)
         self.galleries.stop.clicked.connect(self.stop_job)
         self.galleries.send_requested.connect(self.send_to_links)
+        self.forums = ForumsTab()
+        self.tabs.addTab(self.forums, "Forums")
+        self.forums.search.clicked.connect(self.start_search_forums)
+        self.forums.stop.clicked.connect(self.stop_job)
+        self.forums.send_requested.connect(self.send_to_links)
         self.setCentralWidget(self.tabs)
         self.status = QLabel()
         self.statusBar().addWidget(self.status, 1)
@@ -618,12 +639,11 @@ class Window(QMainWindow):
         self.tabs.currentChanged.connect(self.show_tab_history)
 
         self.process = QProcess(self)
-        self.google_verification = VerificationDialog(self, "Google")
-        self.yandex_verification = VerificationDialog(self, "Yandex")
-        self.process.finished.connect(self.yandex_verification.close)
-        self.process.finished.connect(self.google_verification.close)
+        self.verification = VerificationDialog(self)
+        self.process.finished.connect(self.verification.close)
         self.extra_workers = []
         self.process.started.connect(lambda: self.stop.setEnabled(self.action in ("visit", "download")))
+        self.process.started.connect(lambda: self.forums.stop.setEnabled(self.action == "search_forums"))
         self.process.started.connect(lambda: self.galleries.stop.setEnabled(self.action == "scan_galleries"))
         self.process.started.connect(lambda: self.links.stop.setEnabled(
             self.action in ("scan_links", "check_links", "download_links")))
@@ -631,6 +651,8 @@ class Window(QMainWindow):
         self.provider.currentIndexChanged.connect(self.switch)
         self.query.textChanged.connect(self.sync_query)
         self.links.query.textChanged.connect(self.sync_query)
+        self.forums.query.textChanged.connect(self.sync_query)
+        self.forums.query.textChanged.connect(self.refresh_session)
         self.query.textChanged.connect(self.refresh_session)
         self.busy = False
         self.profiles.changed.connect(self.refresh_session)
@@ -725,7 +747,7 @@ class Window(QMainWindow):
         self.folder_format = QLineEdit(self.settings.value("folder_format", "{query}"))
         self.folder_format.textChanged.connect(lambda value: self.settings.setValue("folder_format", value))
         layout.addWidget(self.folder_format)
-        help_text = QLabel("{query} query from Search or Links\n"
+        help_text = QLabel("{query} query from Search, Links or Forums\n"
                            "{date} download date (YYYY-MM-DD)\n"
                            "{site} provider or link hostname\n\n"
                            "Use / for subfolders, e.g. {site}/{query}.")
@@ -777,10 +799,9 @@ class Window(QMainWindow):
 
     def show_tab_history(self):
         tab = self.tabs.currentWidget()
-        capability = "Links" if tab is self.links else "Galleries" if tab is self.galleries else "Search"
+        capability = {self.links: "Links", self.galleries: "Galleries", self.forums: "Forums"}.get(tab, "Search")
         if capability != self.capability:
             self.capability = capability
-            self.source_header.setVisible(capability != "Search")
             self.history_filter.clear()
             self.populate_history()
 
@@ -797,13 +818,13 @@ class Window(QMainWindow):
             self.history.setCurrentIndex(self.history.findData(selected))
         else:
             for scan in self.db.execute("""
-                    SELECT id, operation, query, created,
+                    SELECT id, query, created,
                            json_array_length(CASE WHEN operation='Check' THEN supported ELSE urls END) AS results,
                            json_extract(inputs, '$[0]') AS source
                     FROM scans WHERE capability=? ORDER BY id DESC""", (self.capability,)):
                 key = scan["id"]
                 title = scan["query"] or scan["source"]
-                self.add_history_row(title, scan["operation"], scan["created"], scan["results"],
+                self.add_history_row(title, scan["created"], scan["results"],
                                      self.history_list.count(), lambda checked=False, k=key: self.load_scan(k),
                                      lambda checked=False, k=key: self.delete_scan(k))
 
@@ -823,16 +844,31 @@ class Window(QMainWindow):
         gallery = kind == "galleries"
         tab = self.galleries if gallery else self.links
         capability = "Galleries" if gallery else "Links"
-        operation = {"galleries": "Find", "scanned": "Scan", "checked": "Check"}[kind]
-        self.db.execute("""
+        operation = {"galleries": "Find", "scanned": "Scan", "scan_links_batch": "Partial", "checked": "Check"}[kind]
+        cursor = self.db.execute("""
             INSERT INTO scans(capability, operation, query, inputs, urls, supported)
             VALUES(?,?,?,?,?,?)""", (capability, operation, "" if gallery else tab.query.text().strip(),
                                      json.dumps(tab.inputs), json.dumps(tab.urls),
                                      json.dumps(results) if kind == "checked" else None))
         self.trim_scans(capability, self.history_limit.value())
+        return cursor.lastrowid
+
+    def record_scan_progress(self, kind):
+        if self.link_scan_id is None:
+            self.link_scan_id = self.save_scan(kind, self.links.urls)
+        else:
+            operation = "Scan" if kind == "scanned" else "Partial"
+            self.db.execute("UPDATE scans SET operation=?, urls=? WHERE id=?",
+                            (operation, json.dumps(self.links.urls), self.link_scan_id))
+            self.db.commit()
 
     def load_scan(self, key):
         scan = self.db.execute("SELECT * FROM scans WHERE id=?", (key,)).fetchone()
+        if scan["capability"] == "Forums":
+            self.forums.query.setText(scan["query"])
+            self.forums.show_results(json.loads(scan["urls"]))
+            self.status.setText(self.forums.summary.text())
+            return
         tab = self.galleries if scan["capability"] == "Galleries" else self.links
         tab.input.setPlainText("\n".join(json.loads(scan["inputs"])))
         urls = json.loads(scan["urls"])
@@ -891,8 +927,6 @@ class Window(QMainWindow):
         self.history_list.setMinimumWidth(self.history_list.fontMetrics().horizontalAdvance("0" * 40))
         self.history_list.setSelectionMode(QListWidget.NoSelection)
         self.history_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.source_header = QLabel("Action")
-        self.source_header.hide()
         results_header = QLabel("Results")
         results_header.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         age_header = QLabel("When")
@@ -901,11 +935,10 @@ class Window(QMainWindow):
         self.age_width = age_header.fontMetrics().horizontalAdvance("11mo ago") + 4
         results_header.setFixedWidth(self.results_width)
         age_header.setFixedWidth(self.age_width)
-        header = row(QLabel("Query / URL"), self.source_header, results_header, age_header)
+        header = row(QLabel("Query / URL"), results_header, age_header)
         header.setContentsMargins(7, 0, 5, 0)
         header.setSpacing(4)
-        header.setStretch(0, 2)
-        header.setStretch(1, 1)
+        header.setStretch(0, 1)
         self.history_button_width = self.clear_history.sizeHint().height()
         header.addSpacing(2 * self.history_button_width + 8)
         scrollbar = self.history_list.verticalScrollBar()
@@ -931,9 +964,10 @@ class Window(QMainWindow):
         self.query_history = QStringListModel(queries, self)
         self.search_completer = QCompleter(self.query_history, self)
         self.search_completer.setCaseSensitivity(Qt.CaseInsensitive)
-        links_completer = QCompleter(self.query_history, self.links.query)
-        links_completer.setCaseSensitivity(Qt.CaseInsensitive)
-        self.links.query.setCompleter(links_completer)
+        for field in (self.links.query, self.forums.query):
+            completer = QCompleter(self.query_history, field)
+            completer.setCaseSensitivity(Qt.CaseInsensitive)
+            field.setCompleter(completer)
 
     def save_queries(self, queries):
         self.query_history.setStringList(queries)
@@ -947,7 +981,7 @@ class Window(QMainWindow):
     def set_history_limit(self, limit):
         self.settings.setValue("history_limit", limit)
         self.trim_history(limit)
-        for capability in ("Links", "Galleries"):
+        for capability in ("Links", "Galleries", "Forums"):
             self.trim_scans(capability, limit)
 
     def trim_history(self, limit):
@@ -1047,8 +1081,15 @@ class Window(QMainWindow):
                 self.edit_provider(site)
 
     def provider_settings(self, site):
-        return {key: self.settings.value(f"providers/{site}/{key}", initial, type=int)
-                for key, (_, _, initial) in PROVIDER_FIELDS.items()}
+        settings = {}
+        name = self.catalog[site][0]
+        for key, (_, _, initial) in PROVIDER_FIELDS.items():
+            if key == "index_interval" and name in (FAMOUSBOARD, IMAGEFAP):
+                initial = 3000
+            settings[key] = self.settings.value(f"providers/{site}/{key}", initial, type=int)
+        if name == IMAGEFAP:
+            settings["perpage"] = self.settings.value(f"providers/{site}/perpage", 150, type=int)
+        return settings
 
     def edit_provider(self, site):
         if site not in self.provider_tabs:
@@ -1059,14 +1100,27 @@ class Window(QMainWindow):
             chrome = QToolButton()
             chrome.setDefaultAction(self.added_sites[site].chrome)
             form.addRow("Session", chrome)
-            for key, value in self.provider_settings(site).items():
-                label, minimum, _ = PROVIDER_FIELDS[key]
+            name = self.catalog[site][0]
+            settings = self.provider_settings(site)
+            if name == IMAGEFAP:
+                sizes = QComboBox()
+                sizes.setAccessibleName("Forums results per page")
+                sizes.addItems([str(size) for size in PROVIDERS[name].page_sizes])
+                sizes.setCurrentText(str(settings["perpage"]))
+                sizes.currentTextChanged.connect(
+                    lambda size: self.settings.setValue(f"providers/{site}/perpage", int(size)))
+                form.addRow("Forums results per page", sizes)
+            for key, (label, minimum, _) in PROVIDER_FIELDS.items():
+                if key == "index_interval" and name == IMAGEFAP:
+                    label = "Minimum time between gallery search pages"
+                elif key == "index_interval" and PROVIDERS[name].supports_forums:
+                    label = "Minimum time between thread pages"
                 field = QSpinBox()
                 field.setRange(minimum, 3600000)
                 field.setSuffix(" ms")
                 if minimum == 0:
                     field.setSpecialValueText("No limit")
-                field.setValue(value)
+                field.setValue(settings[key])
                 field.valueChanged.connect(
                     lambda number, path=f"providers/{site}/{key}": self.settings.setValue(path, number))
                 form.addRow(label, field)
@@ -1137,6 +1191,12 @@ class Window(QMainWindow):
             self.show_link_provider_warning()
         if PROVIDERS[self.catalog[site][0]].supports_search:
             self.refresh_providers()
+        if PROVIDERS[self.catalog[site][0]].supports_forums:
+            self.refresh_session()
+
+    def enabled_forums(self):
+        return {site: self.catalog[site][0] for site, row in self.added_sites.items()
+                if row.host.checkState() == Qt.Checked and PROVIDERS[self.catalog[site][0]].supports_forums}
 
     def refresh_providers(self):
         previous = self.provider.currentData()
@@ -1164,10 +1224,13 @@ class Window(QMainWindow):
         self.start(action="browser", url=url, profile=profile)
 
     def sync_query(self, text):
-        if not self.web_mode:
-            for field in (self.query, self.links.query):
-                if field.text() != text:
-                    field.setText(text)
+        if self.web_mode and self.sender() is self.query:
+            return
+        for field in (self.query, self.links.query, self.forums.query):
+            if field is self.query and self.web_mode:
+                continue
+            if field.text() != text:
+                field.setText(text)
 
     def switch(self):
         hosts = self.selected_hosts()
@@ -1190,6 +1253,7 @@ class Window(QMainWindow):
         hosts = self.selected_hosts()
         allowed = not self.web_mode or urlsplit(query).hostname in hosts
         ready = (self.profiles.profile / "Local State").is_file()
+        self.forums.controls(self.busy, ready and bool(self.enabled_forums()))
         self.visit.setEnabled(bool(hosts and allowed and query and ready and not self.busy))
 
     def controls(self, busy):
@@ -1229,12 +1293,12 @@ class Window(QMainWindow):
 
     def add_search_row(self, search, count, position):
         key = search["id"]
-        self.add_history_row(search["query"], None, search["created"],
+        self.add_history_row(search["query"], search["created"],
                              count, position, lambda: self.load_search(self.history.findData(key)),
                              lambda: self.delete_searches({key}))
 
-    def add_history_row(self, title, source, created, count, position, on_load, on_delete):
-        text = f"{title} — {created}" if source is None else f"{title} — {source} — {created}"
+    def add_history_row(self, title, created, count, position, on_load, on_delete):
+        text = f"{title} — {created}"
         item = QListWidgetItem()
         item.setData(Qt.UserRole, title)
         self.history_list.insertItem(position, item)
@@ -1243,9 +1307,7 @@ class Window(QMainWindow):
         layout = QHBoxLayout(widget)
         layout.setContentsMargins(6, 2, 4, 2)
         layout.setSpacing(4)
-        layout.addWidget(HistoryLabel(title, text), 2)
-        if source is not None:
-            layout.addWidget(HistoryLabel(source, text), 1)
+        layout.addWidget(HistoryLabel(title, text), 1)
         results = QLabel(f"{count:,}")
         results.setObjectName("results")
         results.setAccessibleName("Results")
@@ -1454,6 +1516,7 @@ class Window(QMainWindow):
         self.stop.setEnabled(False)
         self.links.stop.setEnabled(False)
         self.galleries.stop.setEnabled(False)
+        self.forums.stop.setEnabled(False)
         for process in [self.process, *self.extra_workers]:
             process.kill()
 
@@ -1488,6 +1551,16 @@ class Window(QMainWindow):
                 self.add_site(site)
             self.added_sites[site].host.setCheckState(Qt.Checked)
 
+    def start_search_forums(self):
+        self.forum_sites = self.enabled_forums()
+        providers = {name: self.provider_settings(site) for site, name in self.forum_sites.items()}
+        self.forums.reset()
+        self.remember_query(self.forums.query.text().strip())
+        self.done = ""
+        self.status.setText(f"Searching {', '.join(providers)}…")
+        self.start(action="search_forums", providers=providers, query=self.forums.keyword(),
+                   profile=str(self.profiles.profile))
+
     def start_scan_galleries(self, links):
         self.done = ""
         self.status.setText(f"Finding galleries on {len(links)} URLs…")
@@ -1502,9 +1575,11 @@ class Window(QMainWindow):
 
     def start_scan_links(self, links):
         self.done = ""
+        self.link_scan_id = None
+        self.links.show_scanned([])
         self.status.setText(f"Scanning {len(links)} URLs…")
-        providers = [self.catalog[site][0] for site, row in self.added_sites.items()
-                     if row.host.checkState() == Qt.Checked and PROVIDERS[self.catalog[site][0]].supports_links]
+        providers = {self.catalog[site][0]: self.provider_settings(site) for site, row in self.added_sites.items()
+                     if row.host.checkState() == Qt.Checked and PROVIDERS[self.catalog[site][0]].supports_links}
         self.start(action="scan_links", links=links, profile=str(self.profiles.profile), providers=providers)
 
     def start_check_links(self, links):
@@ -1594,24 +1669,28 @@ class Window(QMainWindow):
             kind, *data = json.loads(bytes(process.readLine()))
             if kind == "log":
                 self.log(data[0])
-            elif kind == "google_verification":
-                self.log("Google Images needs verification in Chrome.")
-                self.google_verification.show_for(data[0])
-            elif kind == "google_verified":
-                self.google_verification.close()
-            elif kind == "yandex_verification":
-                self.log("Yandex Images needs verification in Chrome.")
-                self.yandex_verification.show_for(data[0])
-            elif kind == "yandex_verified":
-                self.yandex_verification.close()
+            elif kind in ("google_verification", "yandex_verification", "forum_verification"):
+                provider, instruction = {
+                    "google_verification": ("Google Images", "Complete Google's prompt in Chrome."),
+                    "yandex_verification": ("Yandex Images", "Complete Yandex's prompt in Chrome."),
+                    "forum_verification": (FAMOUSBOARD, "Complete the CAPTCHA in Chrome, then click Search Now."),
+                }[kind]
+                self.log(f"{provider} needs verification in Chrome.")
+                self.verification.show_for(data[0], provider, instruction)
+            elif kind in ("google_verified", "yandex_verified", "forum_submitted"):
+                self.verification.close()
+            elif kind == "forums":
+                self.forums.append_results(data[0])
+                self.done = self.forums.summary.text()
             elif kind == "galleries":
                 self.galleries.show_results(data[0])
                 self.save_scan(kind, data[0])
                 self.done = self.galleries.summary.text()
+            elif kind == "scan_links_batch":
+                self.links.append_scanned(data[0])
+                self.record_scan_progress(kind)
             elif kind == "scanned":
-                self.links.show_scanned(data[0])
-                self.save_scan(kind, data[0])
-                self.done = self.links.summary.text()
+                self.record_scan_progress(kind)
             elif kind == "checked":
                 self.links.show_checked(data[0])
                 self.save_scan(kind, data[0])
@@ -1720,6 +1799,18 @@ class Window(QMainWindow):
         self.finished(self.exit_code)
 
     def finished(self, code):
+        if self.action == "search_forums" and self.done:
+            self.db.execute("""
+                INSERT INTO scans(capability, operation, query, inputs, urls)
+                VALUES('Forums', ?, ?, ?, ?)""",
+                (", ".join(self.forum_sites.values()), self.forums.query.text().strip(),
+                 json.dumps(list(self.forum_sites)), json.dumps(self.forums.entries)))
+            self.trim_scans("Forums", self.history_limit.value())
+        if self.action == "scan_links":
+            self.links.show_scanned(self.links.urls)
+            self.done = self.links.summary.text()
+            if self.capability == "Links":
+                self.populate_history()
         if self.action == "download_links":
             self.link_timer.stop()
             self.link_activity.hide()
@@ -1733,10 +1824,14 @@ class Window(QMainWindow):
         self.stop.setEnabled(False)
         self.links.stop.setEnabled(False)
         self.galleries.stop.setEnabled(False)
+        self.forums.stop.setEnabled(False)
         if self.action == "visit":
             self.trim_history(self.history_limit.value())
         self.controls(False)
-        if self.stopping:
+        if self.action == "scan_links" and (self.stopping or code):
+            reason = "Stopped" if self.stopping else f"Worker exit code {code}"
+            self.status.setText(f"{reason} · {len(self.links.urls)} supported links retained")
+        elif self.stopping:
             self.status.setText("Stopped")
         elif self.action == "visit" and code:
             # Playwright preview requests bypass the page's document response events.

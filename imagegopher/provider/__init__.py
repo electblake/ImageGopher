@@ -7,6 +7,8 @@ DUCK = "DuckDuckGo Images"
 BING = "Bing Images"
 YANDEX = "Yandex Images"
 VIPER = "Viper"
+FAMOUSBOARD = "FamousBoard"
+IMAGEFAP = "ImageFap"
 WEB = "Web page"
 ENABLED = "Enabled providers"
 SITES = {
@@ -17,8 +19,10 @@ SITES = {
     BING: "https://www.bing.com/images",
     YANDEX: "https://yandex.com/images/",
     VIPER: "https://viper.to/",
+    FAMOUSBOARD: "https://www.famousboard.com/",
+    IMAGEFAP: "https://www.imagefap.com/",
 }
-AUTOMATIC = frozenset(SITES) - {VIPER}
+AUTOMATIC = frozenset(SITES) - {VIPER, FAMOUSBOARD, IMAGEFAP}
 
 
 def target(provider, query):
