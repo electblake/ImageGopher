@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Added a **Quote queries** setting for each search provider. Quoting defaults to off for FamousBoard and on for all other providers.
 - Added **Forums** to search all enabled providers with the shared query, filter results by title, and send selected threads, galleries, and boards to Links.
+- Added a semicolon-separated list of words to hide matching thread titles in **Forums**. Clicking **Filter** saves the list for future sessions.
 - Added Viper and FamousBoard thread searches and FamousBoard post link scanning.
 - Added ImageFap support for Forums and Links, with a configurable search page size. ImageFap searches stop at the first page without a matching title.
 - Added Pinterest pin searches in Search and board searches in Forums. Both follow regional redirects and let you send selected results to Links.

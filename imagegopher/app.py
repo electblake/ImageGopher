@@ -602,7 +602,7 @@ class Window(QMainWindow):
         self.links.check_requested.connect(self.start_check_links)
         self.links.download_requested.connect(self.start_download_links)
         self.links.stop.clicked.connect(self.stop_job)
-        self.forums = ForumsTab()
+        self.forums = ForumsTab(self.settings)
         self.tabs.addTab(self.forums, "Forums")
         self.forums.search.clicked.connect(self.start_search_forums)
         self.forums.stop.clicked.connect(self.stop_job)

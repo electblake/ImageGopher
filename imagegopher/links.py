@@ -1,3 +1,4 @@
+import re
 from collections import Counter
 from urllib.parse import urlsplit
 
@@ -17,7 +18,7 @@ def input_urls(field):
 class ForumsTab(QWidget):
     send_requested = Signal(list)
 
-    def __init__(self):
+    def __init__(self, settings):
         super().__init__()
         layout = QVBoxLayout(self)
         search = QHBoxLayout()
@@ -34,6 +35,16 @@ class ForumsTab(QWidget):
         self.filter_titles = QCheckBox("Filter by Query in Titles")
         self.filter_titles.setChecked(True)
         layout.addWidget(self.filter_titles)
+        exclusions = QHBoxLayout()
+        self.excluded_words = QLineEdit(settings.value("forums/excluded_words", "fake;&;and;tribute;others"))
+        self.excluded_words.setAccessibleName("Excluded title words")
+        self.excluded_words.setPlaceholderText("Separate words with semicolons")
+        self.excluded_words.setClearButtonEnabled(True)
+        self.filter_button = QPushButton("Filter")
+        exclusions.addWidget(QLabel("Hide titles containing"))
+        exclusions.addWidget(self.excluded_words)
+        exclusions.addWidget(self.filter_button)
+        layout.addLayout(exclusions)
         self.results = QListWidget()
         self.results.setAccessibleName("Forum threads, boards and galleries")
         self.results.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -49,9 +60,13 @@ class ForumsTab(QWidget):
         self.query.returnPressed.connect(self.search.click)
         self.query.textChanged.connect(self.reset)
         self.filter_titles.toggled.connect(self.apply_filter)
+        self.filter_button.clicked.connect(self.apply_exclusions)
+        self.filter_button.clicked.connect(
+            lambda: settings.setValue("forums/excluded_words", self.excluded_words.text()))
         self.results.itemSelectionChanged.connect(self.update_selection)
         self.send.clicked.connect(lambda: self.send_requested.emit(self.selected()))
         self.reset()
+        self.apply_exclusions()
 
     def reset(self):
         self.entries = []
@@ -67,21 +82,32 @@ class ForumsTab(QWidget):
 
     def append_results(self, entries):
         self.entries.extend(entries)
-        term = self.keyword().casefold()
+        term = self.keyword().casefold() if self.filter_titles.isChecked() else ""
         with QSignalBlocker(self.results):
             for url, title in entries:
                 item = QListWidgetItem(title, self.results)
                 item.setData(Qt.UserRole, url)
                 item.setToolTip(url)
                 item.setSelected(True)
-                item.setHidden(self.filter_titles.isChecked() and term not in title.casefold())
+                item.setHidden(self.hide_title(title, term))
         self.update_selection()
 
+    def apply_exclusions(self):
+        words = (part.strip() for part in self.excluded_words.text().split(";"))
+        self.exclusions = [
+            re.compile(r"\b" + re.escape(word) + r"\b" if word.isalnum() else re.escape(word), re.I)
+            for word in words if word
+        ]
+        self.apply_filter()
+
+    def hide_title(self, title, term):
+        return term not in title.casefold() or any(pattern.search(title) for pattern in self.exclusions)
+
     def apply_filter(self):
-        term = self.keyword().casefold()
+        term = self.keyword().casefold() if self.filter_titles.isChecked() else ""
         for i in range(self.results.count()):
             item = self.results.item(i)
-            item.setHidden(self.filter_titles.isChecked() and term not in item.text().casefold())
+            item.setHidden(self.hide_title(item.text(), term))
         self.update_selection()
 
     def selected(self):

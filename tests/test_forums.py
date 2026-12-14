@@ -5,11 +5,12 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, call, patch
 from urllib.parse import parse_qs, urlsplit
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QApplication, QComboBox
 
 from imagegopher.app import Window
 from imagegopher.backend import browser
+from imagegopher.links import ForumsTab
 from imagegopher.provider import FAMOUSBOARD, SITES, VIPER
 from imagegopher.provider.registry import PROVIDERS
 from imagegopher.worker import search_forums
@@ -176,6 +177,37 @@ class ForumTests(unittest.TestCase):
             foreground.assert_called_once_with(456)
         window.events(process)
         self.assertFalse(window.verification.isVisible())
+
+    def test_title_exclusions_apply_only_on_filter_click(self):
+        directory = self.enterContext(TemporaryDirectory())
+        path = str(Path(directory) / "settings.ini")
+        settings = QSettings(path, QSettings.IniFormat)
+        tab = ForumsTab(settings)
+        self.addCleanup(tab.close)
+        tab.query.setText("Sandra")
+        titles = ["Sandra", "Sandra (FAKE)", "Sandra&Sam", "Sandra and Sam",
+                  "Sandra tribute", "Sandra + others", "Sam"]
+        entries = [(str(i), title) for i, title in enumerate(titles)]
+        tab.show_results(entries)
+        self.assertEqual(tab.selected(), ["0"])
+        tab.excluded_words.setText(" sam ; ; tribute;")
+        tab.append_results([("7", "Sandra fake")])
+        self.assertEqual(tab.selected(), ["0"])
+        tab.filter_button.click()
+        self.assertEqual(tab.selected(), ["0", "1", "5", "7"])
+        tab.filter_titles.click()
+        self.assertEqual(tab.selected(), ["0", "1", "5", "7"])
+        tab.excluded_words.clear()
+        settings.sync()
+        restored = ForumsTab(QSettings(path, QSettings.IniFormat))
+        self.assertEqual(restored.excluded_words.text(), " sam ; ; tribute;")
+        restored.show_results(entries)
+        self.assertEqual(restored.selected(), ["0", "1", "5"])
+        tab.filter_button.click()
+        self.assertEqual(tab.selected(), list("01234567"))
+        settings.sync()
+        cleared = ForumsTab(QSettings(path, QSettings.IniFormat))
+        self.assertEqual(cleared.excluded_words.text(), "")
 
     def test_forum_filter_selection_history_and_shared_query(self):
         window = Window(no_profile=True)
