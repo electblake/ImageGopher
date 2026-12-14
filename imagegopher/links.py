@@ -212,10 +212,9 @@ class ForumsTab(QWidget):
         self.excluded_words.setAccessibleName("Excluded title words")
         self.excluded_words.setPlaceholderText("Separate words with semicolons")
         self.excluded_words.setClearButtonEnabled(True)
-        self.filter_button = QPushButton("Filter")
+        self.excluded_words.setToolTip("Matches parts of titles as you type. 'and' matches only a whole word.")
         exclusions.addWidget(QLabel("Hide titles containing"))
         exclusions.addWidget(self.excluded_words)
-        exclusions.addWidget(self.filter_button)
         layout.addLayout(exclusions)
         self.host_bar = HostBar("Hosts")
         self.host_filters = self.host_bar.boxes
@@ -235,9 +234,9 @@ class ForumsTab(QWidget):
         self.query.returnPressed.connect(self.search.click)
         self.query.textChanged.connect(self.reset)
         self.filter_titles.toggled.connect(self.apply_filter)
-        self.filter_button.clicked.connect(self.apply_exclusions)
-        self.filter_button.clicked.connect(
-            lambda: settings.setValue("forums/excluded_words", self.excluded_words.text()))
+        self.excluded_words.textChanged.connect(self.apply_exclusions)
+        self.excluded_words.textChanged.connect(
+            lambda text: settings.setValue("forums/excluded_words", text))
         self.results.checks_changed.connect(self.update_selection)
         self.send.clicked.connect(lambda: self.send_requested.emit(self.selected()))
         self.reset()
@@ -266,7 +265,7 @@ class ForumsTab(QWidget):
     def apply_exclusions(self):
         words = (part.strip() for part in self.excluded_words.text().split(";"))
         self.exclusions = [
-            re.compile(r"\b" + re.escape(word) + r"\b" if word.isalnum() else re.escape(word), re.I)
+            re.compile(r"\band\b" if word.casefold() == "and" else re.escape(word), re.I)
             for word in words if word
         ]
         self.apply_filter()

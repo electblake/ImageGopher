@@ -55,7 +55,6 @@ class ImageFapTests(unittest.TestCase):
         query = "A & B"
         tab.query.setText(f'"{query}"')
         tab.excluded_words.clear()
-        tab.filter_button.click()
         tab.filter_titles.setChecked(False)
         pages = []
 

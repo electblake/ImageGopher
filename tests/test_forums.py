@@ -217,7 +217,6 @@ class ForumTests(unittest.TestCase):
         tab.host_bar.select_all.click()
         tab.filter_titles.click()
         tab.excluded_words.clear()
-        tab.filter_button.click()
         self.assertEqual(tab.selected(), ["https://example.org/1", "https://example.net/3", "https://example.org/4"])
 
     def test_host_filters_combine_with_titles_and_incoming_results(self):
@@ -254,7 +253,22 @@ class ForumTests(unittest.TestCase):
         self.assertTrue(tab.host_bar.isHidden())
         self.assertEqual(tab.host_filters, {})
 
-    def test_title_exclusions_apply_only_on_filter_click(self):
+    def test_title_exclusions_match_partial_titles_as_typed(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "settings.ini"
+        tab = ForumsTab(QSettings(str(path), QSettings.IniFormat))
+        self.addCleanup(tab.close)
+        tab.query.setText("Elisabeth Moss")
+        tab.show_results([("0", "Elisabeth Moss"), ("1", "Nails - Elisabeth Moss")])
+        self.assertEqual(tab.selected(), ["0", "1"])
+        tab.excluded_words.insert(";nail")
+        self.assertEqual(tab.selected(), ["0"])
+        tab.excluded_words.insert(";")
+        tab.append_results([("2", "Elisabeth Moss NAILS")])
+        self.assertEqual(tab.summary.text(), "1 checked - 1 of 3 results")
+        tab.excluded_words.clear()
+        self.assertEqual(tab.selected(), ["0", "1", "2"])
+
+    def test_title_exclusions_apply_and_persist_on_edit(self):
         directory = self.enterContext(TemporaryDirectory())
         path = str(Path(directory) / "settings.ini")
         settings = QSettings(path, QSettings.IniFormat)
@@ -267,19 +281,17 @@ class ForumTests(unittest.TestCase):
         tab.show_results(entries)
         self.assertEqual(tab.selected(), ["0"])
         tab.excluded_words.setText(" sam ; ; tribute;")
+        self.assertEqual(tab.selected(), ["0", "1", "5"])
         tab.append_results([("7", "Sandra fake")])
-        self.assertEqual(tab.selected(), ["0"])
-        tab.filter_button.click()
         self.assertEqual(tab.selected(), ["0", "1", "5", "7"])
         tab.filter_titles.click()
         self.assertEqual(tab.selected(), ["0", "1", "5", "7"])
-        tab.excluded_words.clear()
         settings.sync()
         restored = ForumsTab(QSettings(path, QSettings.IniFormat))
         self.assertEqual(restored.excluded_words.text(), " sam ; ; tribute;")
         restored.show_results(entries)
         self.assertEqual(restored.selected(), ["0", "1", "5"])
-        tab.filter_button.click()
+        tab.excluded_words.clear()
         self.assertEqual(tab.selected(), list("01234567"))
         settings.sync()
         cleared = ForumsTab(QSettings(path, QSettings.IniFormat))
