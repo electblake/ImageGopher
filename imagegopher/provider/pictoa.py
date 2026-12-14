@@ -10,6 +10,10 @@ class Pictoa:
 
     def forum_pages(self, page, query, settings, emit):
         page.goto(SITES[PICTOA], wait_until="domcontentloaded")
+        enter = page.locator(".overlay .disclaimer-box button.disclaimer")
+        if enter.is_visible():
+            enter.click()
+
         form = page.locator('form[action$="/search-by-form"]')
         form.locator('input[name="q"]').fill(format_query(query, settings))
         form.locator('input[type="submit"]').click()
