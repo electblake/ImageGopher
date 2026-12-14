@@ -9,7 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added Tumblr image searches to **Search**, multi-image photosets to **Forums**, and Tumblr blog and post detection to **Links**.
 - Added PornGIFPic pin searches to **Search** and support for pin and board URLs in **Links**.
+- Added host filters to **Forums** that work alongside title filters as results arrive.
+- Added **Select All**, **Deselect All**, **Invert Selection**, and live selection counts for hosts and visible results in **Links** and **Forums**. Hidden results keep their selections.
+
+### Changed
+
+- Moved the **Image hosts** label above the checkboxes in **Links**. Host checkboxes now wrap to fit the window in both **Links** and **Forums**.
 
 ### Removed
 

@@ -178,6 +178,82 @@ class ForumTests(unittest.TestCase):
         window.events(process)
         self.assertFalse(window.verification.isVisible())
 
+    def test_invert_hosts_and_visible_forum_results(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "settings.ini"
+        tab = ForumsTab(QSettings(str(path), QSettings.IniFormat))
+        self.addCleanup(tab.close)
+        tab.query.setText("Sandra")
+        tab.show_results([("https://example.org/1", "Sandra"), ("https://example.org/2", "Sam"),
+                          ("https://example.net/3", "Sandra")])
+        tab.host_filters["example.net"].click()
+        tab.results.invert_selection.click()
+        self.assertFalse(tab.send.isEnabled())
+        tab.host_bar.invert_selection.click()
+        self.assertEqual(tab.selected(), ["https://example.net/3"])
+        self.assertEqual(tab.summary.text(), "1 checked - 1 of 3 results")
+        tab.host_bar.invert_selection.click()
+        tab.filter_titles.click()
+        self.assertEqual(tab.selected(), ["https://example.org/2"])
+        tab.results.invert_selection.click()
+        self.assertEqual(tab.selected(), ["https://example.org/1"])
+
+    def test_bulk_result_selection_preserves_filtered_forum_rows(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "settings.ini"
+        tab = ForumsTab(QSettings(str(path), QSettings.IniFormat))
+        self.addCleanup(tab.close)
+        tab.query.setText("Sandra")
+        tab.show_results([("https://example.org/1", "Sandra"), ("https://example.com/2", "Sam"),
+                          ("https://example.net/3", "Sandra"), ("https://example.org/4", "Sandra fake")])
+        tab.host_filters["example.net"].click()
+        tab.results.deselect_all.click()
+        self.assertFalse(tab.send.isEnabled())
+        self.assertEqual(tab.summary.text(), "0 checked - 1 of 4 results")
+        tab.filter_titles.click()
+        self.assertEqual(tab.selected(), ["https://example.com/2"])
+        tab.results.deselect_all.click()
+        tab.filter_titles.click()
+        tab.results.select_all.click()
+        self.assertTrue(tab.send.isEnabled())
+        tab.host_bar.select_all.click()
+        tab.filter_titles.click()
+        tab.excluded_words.clear()
+        tab.filter_button.click()
+        self.assertEqual(tab.selected(), ["https://example.org/1", "https://example.net/3", "https://example.org/4"])
+
+    def test_host_filters_combine_with_titles_and_incoming_results(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "settings.ini"
+        tab = ForumsTab(QSettings(str(path), QSettings.IniFormat))
+        self.addCleanup(tab.close)
+        tab.query.setText("Sandra")
+        tab.show_results([("https://www.example.org/1", "Sandra"), ("https://example.com/2", "Sam")])
+        tab.results.item(0, 0).setCheckState(Qt.Unchecked)
+        tab.host_filters["example.org"].click()
+        self.assertFalse(tab.send.isEnabled())
+        tab.append_results([("https://example.org/3", "Sandra"), ("https://example.net/4", "Sandra"),
+                            ("https://example.net/5", "Sandra fake")])
+        self.assertEqual(tab.host_filters["example.org"].text(), "example.org (2)")
+        self.assertEqual(tab.host_bar.selection_count.text(), "(2/3)")
+        self.assertEqual(tab.results.selection_count.text(), "(1/1)")
+        self.assertEqual(tab.summary.text(), "1 checked - 1 of 5 results")
+        tab.filter_titles.click()
+        self.assertEqual(tab.results.selection_count.text(), "(2/2)")
+        sent = []
+        tab.send_requested.connect(sent.extend)
+        tab.send.click()
+        self.assertEqual(sent, ["https://example.com/2", "https://example.net/4"])
+        tab.host_bar.deselect_all.click()
+        self.assertFalse(tab.send.isEnabled())
+        self.assertEqual(tab.summary.text(), "0 checked - 0 of 5 results")
+        self.assertEqual(tab.results.selection_count.text(), "(0/0)")
+        tab.host_bar.select_all.click()
+        self.assertEqual(tab.host_bar.selection_count.text(), "(3/3)")
+        self.assertEqual(tab.results.selection_count.text(), "(3/4)")
+        self.assertTrue(tab.send.isEnabled())
+        self.assertEqual(tab.selected(), ["https://example.com/2", "https://example.org/3", "https://example.net/4"])
+        tab.query.clear()
+        self.assertTrue(tab.host_bar.isHidden())
+        self.assertEqual(tab.host_filters, {})
+
     def test_title_exclusions_apply_only_on_filter_click(self):
         directory = self.enterContext(TemporaryDirectory())
         path = str(Path(directory) / "settings.ini")
