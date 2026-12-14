@@ -1,5 +1,5 @@
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from datetime import date
 from functools import cache
@@ -61,14 +61,30 @@ def link_directories(links, folder, folder_format, query, names=NameOptions()):
     return {host: download_directory(base, folder_format, query, host, today, names) for host in hosts}
 
 
-def link_batches(links, threads, threads_per_host):
-    """Limit each input hostname independently of the domain filters in Links."""
-    grouped = defaultdict(list)
-    for url in links:
-        grouped[urlsplit(url).hostname].append(url)
-    batches = [[] for _ in range(threads)]
-    for urls in sorted(grouped.values(), key=len, reverse=True):
-        count = min(threads, threads_per_host, len(urls))
-        for i, batch in enumerate(sorted(batches, key=len)[:count]):
-            batch.extend(urls[i::count])
-    return [batch for batch in batches if batch]
+class LinkQueue:
+    """Reserve a slot on the input hostname until gallery-dl finishes the link."""
+
+    def __init__(self, links, threads, per_host):
+        self.pending = defaultdict(deque)
+        for url in links:
+            self.pending[urlsplit(url).hostname].append(url)
+        self.ready = deque(self.pending)
+        self.active = Counter()
+        self.per_host = per_host
+        self.workers = min(threads, sum(min(per_host, len(urls)) for urls in self.pending.values()))
+
+    def take(self):
+        if not self.ready:
+            return None
+        host = self.ready.popleft()
+        url = self.pending[host].popleft()
+        self.active[host] += 1
+        if self.pending[host] and self.active[host] < self.per_host:
+            self.ready.append(host)
+        return url
+
+    def complete(self, url):
+        host = urlsplit(url).hostname
+        if self.active[host] == self.per_host and self.pending[host]:
+            self.ready.append(host)
+        self.active[host] -= 1

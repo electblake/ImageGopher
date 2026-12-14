@@ -33,7 +33,7 @@ from tqdm import tqdm
 
 from .library import ROOT, library
 from .links import ForumsTab, LinksTab
-from .outputs import NameOptions, collection_query, image_domain, link_batches
+from .outputs import LinkQueue, NameOptions, image_domain, link_directories
 from .provider import AUTOMATIC, ENABLED, FAMOUSBOARD, IMAGEFAP, KAGI, SITES, WEB
 from .provider.registry import LINK_SCANNERS, PROVIDERS
 from .updates import UpdateDialog
@@ -1536,9 +1536,12 @@ class Window(QMainWindow):
         if self.action == "download_links":
             threads = self.download_threads.value()
             per_host = self.threads_per_host.value()
-            hosts = {urlsplit(url).hostname for url in job["links"]}
-            batches = link_batches(job["links"], threads, per_host)
-            self.remaining = len(batches)
+            links = job.pop("links")
+            self.link_queue = LinkQueue(links, threads, per_host)
+            self.remaining = self.link_queue.workers
+            hosts = link_directories(links, job.pop("folder"), job.pop("folder_format"),
+                                     job.pop("query"), NameOptions(**job["names"]))
+            job["directories"] = {host: str(path) for host, path in hosts.items()}
             self.link_failures = 0
             self.link_count = 0
             self.files_saved = self.files_skipped = 0
@@ -1548,10 +1551,6 @@ class Window(QMainWindow):
             self.progress_text.show()
             self.link_activity.show()
             self.link_directories = set()
-            # Reserve one collection name for the whole batch before any worker creates directories.
-            if self.remaining > 1 and not job["query"] and "{query}" in job["folder_format"]:
-                job["query"] = collection_query(Path(job["folder"]).resolve(), job["folder_format"],
-                                                hosts, date.today().isoformat(), NameOptions(**job["names"]))
             for _ in range(self.remaining - 1):
                 process = QProcess(self)
                 self.connect_worker(process)
@@ -1559,18 +1558,28 @@ class Window(QMainWindow):
             self.log(f"gallery-dl: {self.total} links · {len(hosts)} host{'s' if len(hosts) != 1 else ''} · "
                      f"{self.remaining}/{threads} workers · limit {per_host} per host")
             self.link_activity.clear()
-            for process, links in zip([self.process, *self.extra_workers], batches, strict=True):
+            for process in [self.process, *self.extra_workers]:
                 process.worker_number = self.link_activity.count() + 1
-                process.last_activity = self.link_started
-                process.detail = "Starting gallery-dl"
                 self.link_activity.addItem("")
-                self.start_worker(process, dict(job, links=links))
+                self.start_worker(process, job)
+                self.assign_link(process)
             self.link_activity.setFixedHeight(self.link_activity.sizeHintForRow(0) * min(self.remaining, 3)
                                               + 2 * self.link_activity.frameWidth())
             self.refresh_link_progress()
             self.link_timer.start()
         else:
             self.start_worker(self.process, job)
+
+    def assign_link(self, process):
+        url = self.link_queue.take()
+        if url is None:
+            # Only a worker already on a capped host can free its next slot.
+            process.detail = "Finished"
+            process.closeWriteChannel()
+            return
+        process.last_activity = monotonic()
+        process.detail = f"Starting {url}"
+        process.write((json.dumps(url) + "\n").encode())
 
     def start_worker(self, process, job):
         process.decoder = codecs.getincrementaldecoder("utf-8")()
@@ -1788,6 +1797,9 @@ class Window(QMainWindow):
                                   f" · exit code {status} · {url}")
                 self.log(f"Worker {process.worker_number} · {process.detail}")
                 self.link_count += 1
+                self.link_queue.complete(url)
+                if not self.stopping:
+                    self.assign_link(process)
                 if status:
                     self.link_failures += 1
                 self.progress.setValue(self.link_count)
@@ -1902,6 +1914,7 @@ class Window(QMainWindow):
                 self.populate_history()
         if self.action == "download_links":
             self.link_timer.stop()
+            del self.link_queue
             self.link_activity.hide()
         if self.action in ("scan_links", "download_links"):
             self.progress.resetFormat()

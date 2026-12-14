@@ -3,12 +3,13 @@ from contextlib import redirect_stdout
 from dataclasses import dataclass
 from functools import cache
 from hashlib import sha256
+from pathlib import Path
 from re import Pattern
 from time import monotonic
 from urllib.parse import urlsplit
 
 from filelock import FileLock
-from gallery_dl import InputManager, config, extractor, job
+from gallery_dl import config, extractor, job
 from gallery_dl.extractor.common import BaseExtractor
 from gallery_dl.extractor.message import Message
 
@@ -162,9 +163,8 @@ class ConcurrentDownloadJob(job.DownloadJob):
 
 
 def download_batch(links, directories, lock_dir, emit, resolve_conflicts, names):
-    """Run one gallery-dl input queue per process, with the CLI's aggregate exit status."""
-    inputs = InputManager()
-    inputs.add_list(links)
+    """Process links as assigned, with gallery-dl's aggregate exit status."""
+    created = set()
     lock_dir.mkdir(parents=True, exist_ok=True)
     progress = GalleryProgress(emit)
     config.set(("extractor",), "directory", [])
@@ -173,20 +173,19 @@ def download_batch(links, directories, lock_dir, emit, resolve_conflicts, names)
     config.set(("output",), "mode", "null")
     config.set(("downloader", "http"), "progress", 0.25)
     status = 0
-    for number, url in enumerate(inputs, 1):
+    for number, url in enumerate(links, 1):
         emit("link_start", url)
         directory = directories[urlsplit(url).hostname]
+        if directory not in created:
+            Path(directory).mkdir(parents=True, exist_ok=True)
+            created.add(directory)
+            emit("directory", directory)
         with config.apply([(("extractor",), "base-directory", str(directory))]), redirect_stdout(sys.stderr):
             download = ConcurrentDownloadJob(url)
             download.lock_dir = lock_dir
             download.names = names
             download.out = progress
             result = download.run()
-        if result:
-            status |= result
-            inputs.error()
-        else:
-            inputs.success()
-        inputs.next()
+        status |= result
         emit("link_complete", number, url, result)
     return status

@@ -1,3 +1,4 @@
+import json
 import unittest
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -6,7 +7,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from unittest.mock import patch
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QProcess, Qt
 from PySide6.QtWidgets import QApplication, QPushButton
 
 from imagegopher.app import Window
@@ -14,7 +15,7 @@ from imagegopher.backend import browser
 from imagegopher.links import LinksTab
 from imagegopher.provider import FAMOUSBOARD, SITES, VIPER
 from imagegopher.provider.registry import LINK_SCANNERS
-from imagegopher.outputs import NameOptions, link_batches, link_directories
+from imagegopher.outputs import LinkQueue, NameOptions, link_directories
 from imagegopher.worker import scan_links
 
 
@@ -206,7 +207,7 @@ class LinksTests(unittest.TestCase):
         self.assertTrue(tab.host_bar.isHidden())
         self.assertEqual(tab.host_filters, {})
 
-    def test_domain_filters_and_batch_limits(self):
+    def test_domain_filters_and_queue_limits(self):
         tab = LinksTab()
         self.addCleanup(tab.close)
         hosts = [f"img{i}.imagevenue.com" for i in range(12)]
@@ -217,11 +218,22 @@ class LinksTests(unittest.TestCase):
         self.assertEqual(tab.host_filters["imagevenue.com"].text(), "imagevenue.com (12)")
         tab.host_filters["imagevenue.com"].click()
         self.assertEqual(tab.selected(), other)
-        batches = link_batches(urls + other, 3, 2)
-        self.assertEqual(len(batches), 3)
-        self.assertCountEqual([url for batch in batches for url in batch], urls + other)
-        self.assertEqual(len(link_batches(urls[:4], 3, 1)), 3)
-        self.assertEqual(len(link_batches(urls[:4], 8, 1)), 4)
+        self.assertEqual(LinkQueue(urls[:4], 3, 1).workers, 3)
+        self.assertEqual(LinkQueue(urls[:4], 8, 1).workers, 4)
+
+    def test_fast_worker_takes_more_links_while_slow_host_is_capped(self):
+        slow = ["https://slow.example/1", "https://slow.example/2"]
+        fast = ["https://fast.example/1", "https://fast.example/2", "https://third.example/1"]
+        queue = LinkQueue(slow + fast, 2, 1)
+        self.assertEqual(queue.take(), slow[0])
+        for url in (fast[0], fast[2], fast[1]):
+            self.assertEqual(queue.take(), url)
+            queue.complete(url)
+        self.assertIsNone(queue.take())
+        queue.complete(slow[0])
+        self.assertEqual(queue.take(), slow[1])
+        queue.complete(slow[1])
+        self.assertIsNone(queue.take())
 
     def test_gallery_workers_respect_both_limits_for_four_links(self):
         window = Window(no_profile=True)
@@ -232,9 +244,10 @@ class LinksTests(unittest.TestCase):
             with self.subTest(threads=threads, per_host=per_host), patch.object(window, "start_worker") as start:
                 window.download_threads.setValue(threads)
                 window.threads_per_host.setValue(per_host)
-                window.start_download_links(links)
+                with patch.object(QProcess, "write") as write:
+                    window.start_download_links(links)
                 self.assertEqual(start.call_count, expected)
-                self.assertCountEqual([url for c in start.call_args_list for url in c.args[1]["links"]], links)
+                self.assertEqual([json.loads(c.args[0]) for c in write.call_args_list], links[:expected])
                 self.assertIn(f"1 host · {expected}/{threads} workers · limit {per_host} per host",
                               window.output.toPlainText())
                 for _ in range(expected):

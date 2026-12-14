@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 from .backend import browser
 from .library import library
-from .outputs import NameOptions, download_directory, link_directories
+from .outputs import NameOptions, download_directory
 from .provider import AUTOMATIC, ENABLED, GOOGLE, WEB, YANDEX, target
 from .provider.google import GRID, needs_verification
 from .provider.registry import LINK_SCANNERS, PROVIDERS
@@ -346,11 +346,8 @@ def main():
         from .backend.gallery_dl import download_batch
 
         resolve_conflicts = job.pop("resolve_conflicts")
-        directories = link_directories(**job)
-        for directory in set(directories.values()):
-            directory.mkdir(parents=True, exist_ok=True)
-            emit("directory", str(directory))
-        raise SystemExit(download_batch(job["links"], directories, root / "download-locks", emit,
+        links = map(json.loads, sys.stdin)
+        raise SystemExit(download_batch(links, job["directories"], root / "download-locks", emit,
                                         resolve_conflicts, job["names"]))
     profile = Path(job.pop("profile"))
     if action == "search_forums":

@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated **Scan for Links** to show the percentage of input URLs completed, the current URL number, pages scanned in the current thread, and counts of unique links checked and supported links found.
 - Moved gallery list scanning into **Scan for Links** and transferred saved Galleries history to Links.
 - Added worker numbers, saved and skipped file counts, and exit codes to gallery download logs.
+- Switched **Links** downloads to a shared queue so available workers can pick up the next link while respecting the per-host limit.
 
 ### Removed
 
