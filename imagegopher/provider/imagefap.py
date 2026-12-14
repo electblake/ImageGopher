@@ -1,7 +1,7 @@
 """ImageFap gallery listings for the shared Forums search."""
 from urllib.parse import quote, urlencode
 
-from . import IMAGEFAP, SITES
+from . import IMAGEFAP, SITES, format_query
 
 
 class ImageFap:
@@ -12,7 +12,8 @@ class ImageFap:
     page_sizes = (10, 25, 50, 100, 150)
 
     def forum_pages(self, page, query, settings, emit):
-        params = dict(type=1, userid="", gen=0, search=f'"{query}"', page=1, perpage=settings["perpage"])
+        params = dict(type=1, userid="", gen=0, search=format_query(query, settings), page=1,
+                      perpage=settings["perpage"])
         url = SITES[IMAGEFAP] + "gallery.php?" + urlencode(params, quote_via=quote)
         term = query.casefold()
         visited = set()

@@ -33,8 +33,8 @@ class FlickrTests(unittest.TestCase):
         self.browser = self.enterContext(patch("imagegopher.backend.browser.browser_context"))
         self.emit = self.enterContext(patch("imagegopher.worker.emit"))
         self.scripts = self.enterContext(patch("imagegopher.provider.flickr.scripts"))
-        self.site, self.url = target(FLICKR, "flowers")
-        self.settings = {self.site: dict(timeout=8000, index_interval=0, download_interval=500)}
+        self.settings = {"www.flickr.com": dict(timeout=8000, index_interval=0, download_interval=500, quote_queries=True)}
+        self.site, self.url = target(FLICKR, "flowers", self.settings)
         self.page = Mock(url=self.url)
         self.browser.return_value.__enter__.return_value.pages = [self.page]
 

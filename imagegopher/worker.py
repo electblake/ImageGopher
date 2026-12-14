@@ -74,7 +74,7 @@ def visit(profile, db, jobs, query, limit, providers):
         seen = set()
         search = None
         for provider, term in jobs:
-            site, url = target(provider, term)
+            site, url = target(provider, term, providers)
             settings = providers[site]
             adapter = PROVIDERS[provider]
             emit("provider", site)

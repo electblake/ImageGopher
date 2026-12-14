@@ -13,7 +13,7 @@ class DuckDuckGoTests(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.db = library(self.root)
         self.addCleanup(self.db.close)
-        self.settings = {"duckduckgo.com": dict(timeout=9000, index_interval=25, download_interval=750)}
+        self.settings = {"duckduckgo.com": dict(timeout=9000, index_interval=25, download_interval=750, quote_queries=True)}
         self.browser = self.enterContext(patch("imagegopher.backend.browser.browser_context"))
         self.emit = self.enterContext(patch("imagegopher.worker.emit"))
         self.page = MagicMock(url="https://duckduckgo.com/?q=flowers")

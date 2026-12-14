@@ -27,11 +27,17 @@ SITES = {
 AUTOMATIC = frozenset(SITES) - {VIPER, FAMOUSBOARD, IMAGEFAP}
 
 
-def target(provider, query):
+def format_query(query, settings):
+    if not settings["quote_queries"]:
+        return query[1:-1] if query.startswith('"') and query.endswith('"') else query
+    return query if '"' in query else f'"{query}"'
+
+
+def target(provider, query, providers):
     if provider == WEB:
         return urlsplit(query).hostname, query
-    if '"' not in query:
-        query = f'"{query}"'
+    site = urlsplit(SITES[provider]).hostname
+    query = format_query(query, providers[site])
     base, params = {
         KAGI: ("https://kagi.com/images", {"q": query}),
         GOOGLE: ("https://www.google.com/search", {"udm": 2, "q": query}),
@@ -42,4 +48,4 @@ def target(provider, query):
         DUCK: ("https://duckduckgo.com/", {"ia": "images", "origin": "funnel_home_website",
                                        "t": "h_", "q": query, "iax": "images"}),
     }[provider]
-    return urlsplit(base).hostname, base + "?" + urlencode(params)
+    return site, base + "?" + urlencode(params)

@@ -22,8 +22,8 @@ class BingTests(unittest.TestCase):
         self.addCleanup(self.db.close)
         self.browser = self.enterContext(patch("imagegopher.backend.browser.browser_context"))
         self.emit = self.enterContext(patch("imagegopher.worker.emit"))
-        self.site, self.url = target(BING, "flowers")
-        self.settings = {self.site: dict(timeout=9000, index_interval=0, download_interval=750)}
+        self.settings = {"www.bing.com": dict(timeout=9000, index_interval=0, download_interval=750, quote_queries=True)}
+        self.site, self.url = target(BING, "flowers", self.settings)
         self.page = Mock(url=self.url)
         self.browser.return_value.__enter__.return_value.pages = [self.page]
         self.grid = self.page.locator.return_value.first

@@ -48,7 +48,7 @@ class PinterestTests(unittest.TestCase):
             feed.innerHTML = card('one') + card('two');
             window.onscroll = () => { feed.innerHTML = card('two') + card('three'); };
             </script>""")
-        pages = list(self.provider.forum_pages(page, "Summer & sun", {}, Mock()))
+        pages = list(self.provider.forum_pages(page, "Summer & sun", {"quote_queries": True}, Mock()))
         self.assertEqual(urlsplit(page.url).path, "/search/boards/")
         self.assertEqual(parse_qs(urlsplit(page.url).query),
                          {"q": ['"Summer & sun"'], "rs": ["content_type_filter"], "filter_location": ["1"]})
@@ -80,7 +80,7 @@ class PinterestTests(unittest.TestCase):
             </script>""")
         page.route("**/resource/BaseSearchResource/get/", lambda route: route.fulfill(
             json={"resource_response": {"data": {"results": [pin("2")]}}}))
-        site, url = target(PINTEREST, '"Summer & sun"')
+        site, url = target(PINTEREST, '"Summer & sun"', {"pinterest.com": {"quote_queries": True}})
         self.assertEqual(site, "pinterest.com")
         self.assertEqual(urlsplit(url).path, "/search/pins/")
         self.assertEqual(parse_qs(urlsplit(url).query)["q"], ['"Summer & sun"'])

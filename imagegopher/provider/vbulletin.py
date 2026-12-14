@@ -3,6 +3,7 @@ import re
 from urllib.parse import parse_qs, urlsplit
 
 from ..backend import browser
+from . import format_query
 
 
 class VBulletin:
@@ -52,7 +53,7 @@ class VBulletin:
         for box in form.locator('input[name="type[]"]').all():
             box.uncheck()
         form.get_by_label("Posts", exact=True).check()
-        form.locator("#keyword").fill(f'"{query}"')
+        form.locator("#keyword").fill(format_query(query, settings))
         form.locator('select[name="titleonly"]').select_option(label="Search Titles Only")
         if self.visible and form.locator(".g-recaptcha").count():
             # Let the user verify and submit in Chrome. Only the human step has no deadline.

@@ -3,7 +3,7 @@ from contextlib import ExitStack
 from urllib.parse import urlencode, urlsplit
 
 from ..backend.browser import Provider, request_bytes
-from . import PINTEREST, SITES
+from . import PINTEREST, SITES, format_query
 
 
 BOARDS = '[data-test-id="board-card"] > a[href]'
@@ -35,7 +35,7 @@ class Pinterest(Provider):
     source_referer = True
 
     def forum_pages(self, page, query, settings, emit):
-        params = urlencode(dict(q=f'"{query}"', rs="content_type_filter", filter_location=1))
+        params = urlencode(dict(q=format_query(query, settings), rs="content_type_filter", filter_location=1))
         page.goto(SITES[PINTEREST] + "search/boards/?" + params, wait_until="domcontentloaded")
         yield from scroll_feed(page, page.locator(BOARDS), """cards => cards.map(a =>
             [a.origin + a.pathname, a.querySelector('h2').textContent.trim()])""")

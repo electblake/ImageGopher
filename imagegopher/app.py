@@ -1075,6 +1075,9 @@ class Window(QMainWindow):
     def provider_settings(self, site):
         settings = {}
         name = self.catalog[site][0]
+        if name != WEB:
+            settings["quote_queries"] = self.settings.value(
+                f"providers/{site}/quote_queries", name != FAMOUSBOARD, type=bool)
         for key, (_, _, initial) in PROVIDER_FIELDS.items():
             if key == "index_interval" and name in (FAMOUSBOARD, IMAGEFAP):
                 initial = 3000
@@ -1094,6 +1097,12 @@ class Window(QMainWindow):
             form.addRow("Session", chrome)
             name = self.catalog[site][0]
             settings = self.provider_settings(site)
+            if name != WEB:
+                quotes = QCheckBox("Quote queries")
+                quotes.setChecked(settings["quote_queries"])
+                quotes.toggled.connect(
+                    lambda checked: self.settings.setValue(f"providers/{site}/quote_queries", checked))
+                form.addRow(quotes)
             if name == IMAGEFAP:
                 sizes = QComboBox()
                 sizes.setAccessibleName("Forums results per page")

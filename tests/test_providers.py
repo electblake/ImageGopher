@@ -7,12 +7,12 @@ from unittest.mock import Mock, patch
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QHeaderView, QMessageBox, QPushButton, QSpinBox, QTabBar, QToolButton
+from PySide6.QtWidgets import QApplication, QCheckBox, QHeaderView, QMessageBox, QPushButton, QSpinBox, QTabBar, QToolButton
 
 from imagegopher.app import ProfileName, ProviderDialog, Window
 from imagegopher.backend.browser import open_browser, paced_results
 from imagegopher.library import library
-from imagegopher.provider import BING, ENABLED, GOOGLE, KAGI, SITES, VIPER, YANDEX
+from imagegopher.provider import BING, ENABLED, FAMOUSBOARD, GOOGLE, KAGI, SITES, VIPER, YANDEX
 from imagegopher.provider.google import google_results
 from imagegopher.provider.registry import PROVIDERS
 from imagegopher.worker import download, visit
@@ -418,11 +418,29 @@ class ProviderTests(unittest.TestCase):
             window.start_visit()
             self.assertEqual(start.call_args.kwargs["jobs"], [(BING, "red & blue"), (YANDEX, "red & blue")])
 
+    def test_quote_queries_defaults_and_persistence(self):
+        self.enterContext(patch("imagegopher.app.ROOT", self.root))
+        self.enterContext(patch("imagegopher.app.user_config_path", return_value=self.root))
+        window = Window()
+        for site, (name, _) in window.catalog.items():
+            if site not in window.added_sites:
+                window.add_site(site)
+            window.edit_provider(site)
+            checkbox = window.provider_tabs[site].findChild(QCheckBox)
+            self.assertEqual(checkbox.text(), "Quote queries")
+            self.assertEqual(checkbox.isChecked(), name != FAMOUSBOARD)
+            checkbox.click()
+        window.close()
+        reopened = Window()
+        self.addCleanup(reopened.close)
+        for site, (name, _) in reopened.catalog.items():
+            self.assertEqual(reopened.provider_settings(site)["quote_queries"], name == FAMOUSBOARD)
+
     def test_combined_search_preserves_origins_and_download_settings(self):
         db = library(self.root)
         self.addCleanup(db.close)
-        settings = {"www.bing.com": dict(timeout=6000, index_interval=0, download_interval=300),
-                    "yandex.com": dict(timeout=9000, index_interval=0, download_interval=700)}
+        settings = {"www.bing.com": dict(timeout=6000, index_interval=0, download_interval=300, quote_queries=True),
+                    "yandex.com": dict(timeout=9000, index_interval=0, download_interval=700, quote_queries=False)}
         shared = (("https://cdn.example/a.jpg", "https://a.example/photo", "a", 900, 600), b"a")
         unique = (("https://cdn.example/b.jpg", "https://b.example/photo", "b", 800, 600), b"b")
         with (patch("imagegopher.backend.browser.browser_context") as browser,
@@ -443,7 +461,7 @@ class ProviderTests(unittest.TestCase):
             context.new_page.assert_not_called()
             page.bring_to_front.assert_not_called()
             self.assertEqual(bing.call_args.args[1], "https://www.bing.com/images/search?q=%22red+%26+blue%22")
-            self.assertEqual(yandex.call_args.args[1], "https://yandex.com/images/search?text=%22red+%26+blue%22")
+            self.assertEqual(yandex.call_args.args[1], "https://yandex.com/images/search?text=red+%26+blue")
             download(self.root, db, 1, [1, 2], self.root, "{site}", settings, 2, 1, resolve_conflicts=True)
         origins = db.execute("SELECT provider,site FROM image_origins ORDER BY image_id")
         self.assertEqual([tuple(row) for row in origins], [(BING, "www.bing.com"), (YANDEX, "yandex.com")])
@@ -488,7 +506,7 @@ class ProviderTests(unittest.TestCase):
             window.start(action="visit")
             settings = json.loads(process.write.call_args.args[0])["providers"]
         self.assertEqual(settings["kagi.com"], dict(timeout=45000, index_interval=250,
-                                                   download_interval=1000))
+                                                   download_interval=1000, quote_queries=True))
         self.assertEqual(settings["www.google.com"]["index_interval"], 0)
 
     def test_google_verification_dialog_targets_search_browser_and_closes(self):
@@ -510,7 +528,7 @@ class ProviderTests(unittest.TestCase):
     def test_google_verification_events_only_for_prompt(self):
         db = library(self.root)
         self.addCleanup(db.close)
-        settings = {"www.google.com": dict(timeout=6000, index_interval=0)}
+        settings = {"www.google.com": dict(timeout=6000, index_interval=0, quote_queries=True)}
         with (patch("imagegopher.backend.browser.search_page") as search,
               patch("imagegopher.backend.browser.browser_pid", return_value=456),
               patch("imagegopher.worker.emit") as emit,

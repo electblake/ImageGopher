@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, call, patch
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QComboBox
@@ -57,9 +57,13 @@ class ForumTests(unittest.TestCase):
 
         context.route(site + "search.php*", render)
         emit = Mock()
-        pages = list(PROVIDERS[provider].forum_pages(context.pages[0], "Keira Knightley", {}, emit))
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        settings = window.provider_settings(urlsplit(site).hostname)
+        pages = list(PROVIDERS[provider].forum_pages(context.pages[0], "Christina Hendricks", settings, emit))
         emit.assert_not_called()
-        self.assertEqual(submitted, [{"token": ["session"], "type[]": ["1"], "query": ['"Keira Knightley"'],
+        keyword = "Christina Hendricks" if provider == FAMOUSBOARD else '"Christina Hendricks"'
+        self.assertEqual(submitted, [{"token": ["session"], "type[]": ["1"], "query": [keyword],
                                       "titleonly": ["1"], "dosearch": ["Search Now"]}])
         self.assertEqual(len(pages), 2)
         self.assertEqual(pages[1], [[site + "threads/1-A", "A"], [site + "threads/2-B", "B"]])
@@ -100,7 +104,7 @@ class ForumTests(unittest.TestCase):
         self.assertTrue(PROVIDERS[FAMOUSBOARD].visible)
         with (patch.object(browser, "browser_pid", return_value=456),
               patch.object(browser, "minimize_window") as minimize):
-            threads, = PROVIDERS[FAMOUSBOARD].forum_pages(page, "Keira Knightley", {}, emit)
+            threads, = PROVIDERS[FAMOUSBOARD].forum_pages(page, "Keira Knightley", {"quote_queries": True}, emit)
         minimize.assert_called_once_with(context, page)
         self.assertEqual(emit.call_args_list, [call("forum_verification", 456), call("forum_submitted")])
         self.assertEqual(submitted, [{"type[]": ["1"], "query": ['"Keira Knightley"'], "titleonly": ["1"]}])
