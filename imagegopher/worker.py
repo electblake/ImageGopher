@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from .backend import browser
 from .library import library
 from .outputs import NameOptions, download_directory
-from .provider import AUTOMATIC, ENABLED, GOOGLE, WEB, YANDEX, target
+from .provider import AUTOMATIC, DIRECT_MP4, ENABLED, GOOGLE, WEB, YANDEX, target
 from .provider.google import GRID, needs_verification
 from .provider.registry import LINK_SCANNERS, PROVIDERS
 
@@ -120,6 +120,7 @@ class Download:
     intervals: dict
     resolve_conflicts: bool
     names: NameOptions = NameOptions()
+    allow_mp4: bool = False
 
 
 def next_download(pending, hosts, threads_per_host, busy, deadlines):
@@ -227,7 +228,7 @@ def download(profile, db, search, ids, folder, folder_format, providers, threads
         if wikimedia:
             intervals["Wikimedia"] = 10
         jobs.append(Download(key, image["url"], directory, headers, settings["timeout"], host, intervals,
-                             resolve_conflicts, names))
+                             resolve_conflicts, names, image["provider"] in DIRECT_MP4))
     run_downloads(db, jobs, state, threads, threads_per_host)
     emit("downloaded", os.path.commonpath(directories))
 

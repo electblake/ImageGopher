@@ -110,8 +110,8 @@ def scripts(page):
         "nodes => nodes.map(n => n.textContent).join('\\n')")
 
 
-def request_bytes(page, url, timeout):
-    response = page.request.get(url, fail_on_status_code=True, timeout=timeout)
+def request_bytes(page, url, timeout, **options):
+    response = page.request.get(url, fail_on_status_code=True, timeout=timeout, **options)
     body = response.body()
     response.dispose()
     return body
@@ -152,9 +152,11 @@ def download_thread(inbox, state):
             if response.ok:
                 body = response.body()
                 mime = mime_types.mimeTypeForData(body).name()
-                if mime.startswith("image/"):
-                    stem = job.names.clean(f"image-{job.key:06}")
-                    extension = EXTENSIONS[mime]
+                video = job.allow_mp4 and mime == "video/mp4"
+                if mime.startswith("image/") or video:
+                    prefix = "video" if video else "image"
+                    stem = job.names.clean(f"{prefix}-{job.key:06}")
+                    extension = ".mp4" if video else EXTENSIONS[mime]
                     path = job.directory / (stem + extension)
                     number = 1
                     while job.resolve_conflicts and path.exists():

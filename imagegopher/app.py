@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from platformdirs import user_config_path
 from PySide6.QtCore import (
-    QProcess, QRegularExpression, QSettings, QSignalBlocker, QSize, QStringListModel, Qt, QTimer, QUrl, Signal,
+    QPoint, QProcess, QRegularExpression, QSettings, QSignalBlocker, QSize, QStringListModel, Qt, QTimer, QUrl, Signal,
 )
 from PySide6.QtGui import QRegularExpressionValidator
 from PySide6.QtGui import QColor, QPainter, QPen, QAction, QActionGroup, QDesktopServices, QFontDatabase, QIcon, QPixmap
@@ -31,10 +31,11 @@ import qt_themes
 from superqt import QRangeSlider
 from tqdm import tqdm
 
+from .backend.yt_dlp import video_providers
 from .library import ROOT, library
 from .links import ForumsTab, LinksTab
 from .outputs import LinkQueue, NameOptions, image_domain, link_directories
-from .provider import AUTOMATIC, ENABLED, FAMOUSBOARD, IMAGEFAP, KAGI, PHUN, PICTOA, SITES, WEB
+from .provider import AUTOMATIC, DIRECT_MP4, ENABLED, FAMOUSBOARD, IMAGEFAP, KAGI, PHUN, PICTOA, REDGIFS, SITES, WEB
 from .provider.registry import LINK_SCANNERS, PROVIDERS
 from .updates import UpdateDialog
 
@@ -407,7 +408,17 @@ class CapabilityDelegate(QStyledItemDelegate):
             painter.setBrush(QColor("#85c9fc"))
             painter.drawRoundedRect(11, 13, 20, 13, 4, 4)
             painter.drawRect(23, 25, 4, 5)
+        video = QPixmap(32, 32)
+        video.fill(Qt.transparent)
+        with QPainter(video) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor("#e45858"))
+            painter.drawRoundedRect(1, 5, 30, 22, 5, 5)
+            painter.setBrush(Qt.white)
+            painter.drawPolygon([QPoint(12, 10), QPoint(22, 16), QPoint(12, 22)])
         self.icons = {
+            "Video": QIcon(video),
             "Forums": QIcon(bubbles),
             "Search": QIcon.fromTheme(QIcon.ThemeIcon.SystemSearch),
             "Links": QIcon.fromTheme(QIcon.ThemeIcon.InsertLink),
@@ -440,6 +451,8 @@ def set_provider_row(table, row, name, site, first, second):
         workflows.append("Links")
     if provider.supports_forums:
         workflows.append("Forums")
+    if name in DIRECT_MP4 or name.casefold() in video_providers():
+        workflows.append("Video")
     supports = QTableWidgetItem()
     supports.setData(Qt.UserRole, workflows)
     supports.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
@@ -1130,7 +1143,7 @@ class Window(QMainWindow):
         name = self.catalog[site][0]
         if name != WEB:
             settings["quote_queries"] = self.settings.value(
-                f"providers/{site}/quote_queries", name not in (FAMOUSBOARD, PICTOA), type=bool)
+                f"providers/{site}/quote_queries", name not in (FAMOUSBOARD, PICTOA, REDGIFS), type=bool)
         for key, (_, _, initial) in PROVIDER_FIELDS.items():
             if key == "index_interval" and name in (FAMOUSBOARD, IMAGEFAP, PHUN, PICTOA):
                 initial = 3000

@@ -1,15 +1,18 @@
-from . import (BAIDU, BING, DUCK, FAMOUSBOARD, FLICKR, GOOGLE, IMAGEFAP, KAGI, PHUN, PICTOA,
-               PINTEREST, SITES, STARTPAGE, VIPER, WEB, YANDEX)
+from . import (BAIDU, BING, DUCK, EROME, FAMOUSBOARD, FLICKR, GOOGLE, IMAGEFAP, IMGUR, KAGI, PHUN, PICTOA,
+               PINTEREST, REDGIFS, SITES, STARTPAGE, VIPER, WEB, YANDEX)
 from .baidu import Baidu
 from .bing import Bing
 from .duckduckgo import DuckDuckGo
+from .erome import EroMe
 from .flickr import Flickr
 from .google import Google
 from .imagefap import ImageFap
+from .imgur import Imgur
 from .kagi import Kagi
 from .phun import Phun
 from .pictoa import Pictoa
 from .pinterest import Pinterest
+from .redgifs import RedGIFs
 from .startpage import Startpage
 from .vbulletin import VBulletin
 from .web import WebPage
@@ -31,6 +34,9 @@ PROVIDERS = {
     IMAGEFAP: ImageFap(),
     PICTOA: Pictoa(),
     PINTEREST: Pinterest(),
+    REDGIFS: RedGIFs(),
+    EROME: EroMe(),
+    IMGUR: Imgur(),
     WEB: WebPage(),
 }
 

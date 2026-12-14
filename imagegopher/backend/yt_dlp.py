@@ -9,6 +9,12 @@ def list_extractors() -> tuple[type, ...]:
     return tuple(cls for cls in gen_extractor_classes() if cls.ie_key() != "Generic")
 
 
+@cache
+def video_providers() -> frozenset[str]:
+    """Index dedicated extractor keys for provider lists, independent of URL paths."""
+    return frozenset(cls.ie_key().casefold() for cls in list_extractors())
+
+
 def supports_url(url: str) -> bool:
     """Check for a dedicated extractor without fetching the URL."""
     return any(cls.suitable(url) for cls in list_extractors())

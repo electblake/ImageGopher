@@ -1,4 +1,4 @@
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 KAGI = "Kagi Images"
 GOOGLE = "Google Images"
@@ -14,6 +14,9 @@ PHUN = "Phun"
 IMAGEFAP = "ImageFap"
 PICTOA = "Pictoa"
 PINTEREST = "Pinterest"
+REDGIFS = "RedGIFs"
+EROME = "EroMe"
+IMGUR = "Imgur"
 WEB = "Web page"
 ENABLED = "Enabled providers"
 SITES = {
@@ -31,8 +34,12 @@ SITES = {
     IMAGEFAP: "https://www.imagefap.com/",
     PICTOA: "https://www.pictoa.com/",
     PINTEREST: "https://pinterest.com/",
+    REDGIFS: "https://www.redgifs.com/",
+    EROME: "https://www.erome.com/",
+    IMGUR: "https://imgur.com/",
 }
 AUTOMATIC = frozenset(SITES) - {VIPER, FAMOUSBOARD, PHUN, IMAGEFAP, PICTOA}
+DIRECT_MP4 = {REDGIFS, EROME, IMGUR}
 
 
 def format_query(query, settings):
@@ -46,6 +53,8 @@ def target(provider, query, providers):
         return urlsplit(query).hostname, query
     site = urlsplit(SITES[provider]).hostname
     query = format_query(query, providers[site])
+    if provider == REDGIFS:
+        return site, SITES[REDGIFS] + "gifs/" + quote(query, safe="")
     if provider == STARTPAGE:
         # Startpage submits the query with the browser session's form fields.
         return site, query
@@ -56,6 +65,8 @@ def target(provider, query, providers):
         BAIDU: (SITES[BAIDU] + "search/index", {"tn": "baiduimage", "fm": "result", "ie": "utf-8", "word": query}),
         YANDEX: ("https://yandex.com/images/search", {"text": query}),
         FLICKR: ("https://www.flickr.com/search/", {"text": query}),
+        EROME: (SITES[EROME] + "search", {"q": query}),
+        IMGUR: (SITES[IMGUR] + "search", {"q": query}),
         PINTEREST: (SITES[PINTEREST] + "search/pins/", {"q": query, "rs": "content_type_filter", "filter_location": 1}),
         DUCK: ("https://duckduckgo.com/", {"ia": "images", "origin": "funnel_home_website",
                                        "t": "h_", "q": query, "iax": "images"}),

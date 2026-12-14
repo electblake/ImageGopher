@@ -79,11 +79,13 @@ GALLERY_LISTS = {
     "hitomi": {"index", "search", "tag"},
     "imagechest": {"user"},
     "imagefap": {"folder", "user"},
+    "imgur": {"search", "tag", "user", "subreddit"},
     "luscious": {"search"},
     "myhentaigallery": {"tag"},
     "nhentai": {"favorite", "search", "tag"},
     "pinterest": {"user"},
     "pixnet": {"folder", "user"},
+    "redgifs": {"collections"},
     "pornhub": {"photos"},
     "pornpics": {"category", "listing", "search", "tag"},
     "slickpic": {"user"},
@@ -100,6 +102,14 @@ def is_gallery_list(source) -> bool:
     return source.subcategory == "albums" or (
         source.category in GALLERY_LISTS and source.subcategory in GALLERY_LISTS[source.category]
     )
+
+
+def search_extractor(url, timeout):
+    """Initialize the site's gallery-dl session with the provider timeout in seconds."""
+    with config.apply([(("extractor",), "timeout", timeout / 1000)]):
+        source = extractor.find(url)
+        source.initialize()
+    return source
 
 
 def gallery_links(source):

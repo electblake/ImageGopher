@@ -11,6 +11,31 @@ from imagegopher.worker import Download, run_downloads
 
 
 class DownloadTests(unittest.TestCase):
+    def test_mp4_saved_only_for_providers_with_direct_video_support(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        db = library(root)
+        self.addCleanup(db.close)
+        mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(mp4)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/clip.mp4"
+        jobs = [Download(key, url, root, {}, 5000, "127.0.0.1", {}, False, allow_mp4=allowed)
+                for key, allowed in [(1, True), (2, False)]]
+        with patch("imagegopher.worker.emit") as emit:
+            run_downloads(db, jobs, {"cookies": [], "origins": []}, 1, 1)
+        self.assertEqual((root / "video-000001.mp4").read_bytes(), mp4)
+        emit.assert_any_call("skipped", 2, "Non-image response: video/mp4", url)
+
     def test_concurrent_hosts_and_serialized_results(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         db = library(root)
