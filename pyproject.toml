@@ -12,6 +12,7 @@ dependencies = [
     "tqdm>=4.67",
     "tldextract>=5.3,<6",
     "filelock>=4.5,<5",
+    "yt-dlp>=2026.12.12",
 ]
 
 [project.gui-scripts]

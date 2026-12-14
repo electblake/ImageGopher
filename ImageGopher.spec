@@ -5,7 +5,7 @@ icon = "assets/ImageGopher-mascot.ico"
 gui = Analysis(["windows/gui.py"], pathex=[SPECPATH],
                datas=collect_data_files("qt_themes") + collect_data_files("tldextract") + [(icon, "assets")])
 worker = Analysis(["windows/worker.py"], pathex=[SPECPATH], datas=copy_metadata("imagegopher"),
-                  hiddenimports=collect_submodules("gallery_dl", on_error="raise"))
+                  hiddenimports=collect_submodules("gallery_dl", on_error="raise") + ["yt_dlp"])
 
 app = EXE(PYZ(gui.pure), gui.scripts, [], exclude_binaries=True,
           name="ImageGopher", console=False, icon=icon)

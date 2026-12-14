@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added yt-dlp support for videos that gallery-dl delegates to it, including Pinterest HLS streams.
 - Added Baidu Images and Startpage Images to **Search**, with previews and full-resolution image downloads.
 - Added a **Quote queries** setting for each search provider. Quoting defaults to off for FamousBoard and Pictoa and on for all other providers.
 - Added Phun thread searches and Pictoa album searches to **Forums**.
