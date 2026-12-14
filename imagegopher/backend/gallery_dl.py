@@ -70,6 +70,7 @@ GALLERY_LISTS = {
     "adultphotosets": {"category", "home", "tag"},
     "bbc": {"programme"},
     "behance": {"collection", "user"},
+    "bellazon": {"forum"},
     "deviantart": {"user"},
     "erome": {"search", "user"},
     "exhentai": {"favorite", "search"},

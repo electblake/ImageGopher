@@ -17,6 +17,11 @@ PINTEREST = "Pinterest"
 REDGIFS = "RedGIFs"
 EROME = "EroMe"
 IMGUR = "Imgur"
+SCROLLLER = "Scrolller"
+REDDIT = "Reddit"
+BELLAZON = "Bellazon"
+LISTAL = "Listal"
+BUNKR = "Bunkr"
 WEB = "Web page"
 ENABLED = "Enabled providers"
 SITES = {
@@ -37,9 +42,16 @@ SITES = {
     REDGIFS: "https://www.redgifs.com/",
     EROME: "https://www.erome.com/",
     IMGUR: "https://imgur.com/",
+    SCROLLLER: "https://scrolller.com/",
+    REDDIT: "https://www.reddit.com/",
+    BELLAZON: "https://www.bellazon.com/main/",
+    LISTAL: "https://www.listal.com/",
+    BUNKR: "https://bunkr.cr/",
 }
-AUTOMATIC = frozenset(SITES) - {VIPER, FAMOUSBOARD, PHUN, IMAGEFAP, PICTOA}
+FORUM_ONLY = {IMAGEFAP, PHUN, PICTOA, BELLAZON, BUNKR, LISTAL, REDDIT, SCROLLLER}
+AUTOMATIC = frozenset(SITES) - {VIPER, FAMOUSBOARD} - FORUM_ONLY
 DIRECT_MP4 = {REDGIFS, EROME, IMGUR}
+UNQUOTED = {FAMOUSBOARD, PICTOA, REDGIFS, SCROLLLER, LISTAL, BUNKR}
 
 
 def format_query(query, settings):

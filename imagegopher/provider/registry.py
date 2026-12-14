@@ -1,6 +1,8 @@
-from . import (BAIDU, BING, DUCK, EROME, FAMOUSBOARD, FLICKR, GOOGLE, IMAGEFAP, IMGUR, KAGI, PHUN, PICTOA,
-               PINTEREST, REDGIFS, SITES, STARTPAGE, VIPER, WEB, YANDEX)
+from . import (BAIDU, BELLAZON, BING, BUNKR, DUCK, EROME, FAMOUSBOARD, FLICKR, GOOGLE, IMAGEFAP, IMGUR,
+               KAGI, LISTAL, PHUN, PICTOA, PINTEREST, REDDIT, REDGIFS, SCROLLLER, SITES, STARTPAGE, VIPER, WEB, YANDEX)
 from .baidu import Baidu
+from .bellazon import Bellazon
+from .bunkr import Bunkr
 from .bing import Bing
 from .duckduckgo import DuckDuckGo
 from .erome import EroMe
@@ -9,10 +11,13 @@ from .google import Google
 from .imagefap import ImageFap
 from .imgur import Imgur
 from .kagi import Kagi
+from .listal import Listal
 from .phun import Phun
 from .pictoa import Pictoa
 from .pinterest import Pinterest
+from .reddit import Reddit
 from .redgifs import RedGIFs
+from .scrolller import Scrolller
 from .startpage import Startpage
 from .vbulletin import VBulletin
 from .web import WebPage
@@ -37,6 +42,11 @@ PROVIDERS = {
     REDGIFS: RedGIFs(),
     EROME: EroMe(),
     IMGUR: Imgur(),
+    SCROLLLER: Scrolller(),
+    REDDIT: Reddit(),
+    BELLAZON: Bellazon(),
+    LISTAL: Listal(),
+    BUNKR: Bunkr(),
     WEB: WebPage(),
 }
 

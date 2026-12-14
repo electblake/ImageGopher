@@ -35,7 +35,7 @@ from .backend.yt_dlp import video_providers
 from .library import ROOT, library
 from .links import ForumsTab, LinksTab
 from .outputs import LinkQueue, NameOptions, image_domain, link_directories
-from .provider import AUTOMATIC, DIRECT_MP4, ENABLED, FAMOUSBOARD, IMAGEFAP, KAGI, PHUN, PICTOA, REDGIFS, SITES, WEB
+from .provider import AUTOMATIC, DIRECT_MP4, ENABLED, FAMOUSBOARD, FORUM_ONLY, IMAGEFAP, KAGI, SITES, UNQUOTED, WEB
 from .provider.registry import LINK_SCANNERS, PROVIDERS
 from .updates import UpdateDialog
 
@@ -1143,9 +1143,9 @@ class Window(QMainWindow):
         name = self.catalog[site][0]
         if name != WEB:
             settings["quote_queries"] = self.settings.value(
-                f"providers/{site}/quote_queries", name not in (FAMOUSBOARD, PICTOA, REDGIFS), type=bool)
+                f"providers/{site}/quote_queries", name not in UNQUOTED, type=bool)
         for key, (_, _, initial) in PROVIDER_FIELDS.items():
-            if key == "index_interval" and name in (FAMOUSBOARD, IMAGEFAP, PHUN, PICTOA):
+            if key == "index_interval" and (name == FAMOUSBOARD or name in FORUM_ONLY):
                 initial = 3000
             settings[key] = self.settings.value(f"providers/{site}/{key}", initial, type=int)
         if name == IMAGEFAP:
@@ -1178,7 +1178,7 @@ class Window(QMainWindow):
                     lambda size: self.settings.setValue(f"providers/{site}/perpage", int(size)))
                 form.addRow("Forums results per page", sizes)
             for key, (label, minimum, _) in PROVIDER_FIELDS.items():
-                if key == "index_interval" and name in (IMAGEFAP, PHUN, PICTOA):
+                if key == "index_interval" and name in FORUM_ONLY:
                     label = "Minimum time between Forums search pages"
                 elif key == "index_interval" and name in LINK_SCANNERS:
                     label = "Minimum time between thread pages"

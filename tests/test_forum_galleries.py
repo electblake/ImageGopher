@@ -1,0 +1,80 @@
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+
+from gallery_dl import extractor
+
+from imagegopher.backend.browser import browser_context
+from imagegopher.backend.gallery_dl import is_gallery_list
+from imagegopher.provider import BELLAZON, BUNKR, LISTAL, REDDIT, SCROLLLER
+from imagegopher.provider.registry import PROVIDERS
+from imagegopher.worker import scan_links
+
+
+class ForumGalleryTests(unittest.TestCase):
+    settings = dict(timeout=5000, quote_queries=False, index_interval=0)
+
+    def pages(self, provider, documents):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        context = self.enterContext(browser_context(root, headless=True))
+        page = context.pages[0]
+        page.set_default_timeout(5000)
+        context.route("**/*", lambda route: route.fulfill(
+            content_type="text/html", body=documents[route.request.url]))
+        return list(PROVIDERS[provider].forum_pages(page, "A & B", self.settings, print))
+
+    def check_links(self, batches, expected):
+        self.assertEqual([tuple(row) for batch in batches for row in batch], expected)
+        links = [url for url, _ in expected]
+        with patch("imagegopher.worker.emit"):
+            self.assertEqual(scan_links(None, links, {}), links)
+
+    def test_bellazon_threads_strip_comment_parameters(self):
+        batches = self.pages(BELLAZON, {
+            "https://www.bellazon.com/main/search/?q=A+%26+B&type=forums_topic&search_in=titles": """
+                <main id="ipsLayout__main"><div class="ipsStreamItem">
+                <a class="ipsLinkPanel" href="/main/topic/123-title/?do=findComment&comment=3"><span>Title</span></a>
+                </div></main>""",
+        })
+        self.check_links(batches, [("https://www.bellazon.com/main/topic/123-title/", "Title")])
+        self.assertTrue(is_gallery_list(extractor.find("https://www.bellazon.com/main/forum/123-models/")))
+
+    def test_bunkr_index_follows_next_and_returns_hosted_albums(self):
+        batches = self.pages(BUNKR, {
+            "https://balbums.st/?search=A+%26+B": """
+                <input id="searchInput"><a href="https://bunkr.cr/a/abc"><h3>First</h3>14 files</a>
+                <a href="/?page=2"><span>Next</span> ›</a>""",
+            "https://balbums.st/?page=2": """
+                <input id="searchInput"><a href="https://bunkr.cr/a/def"><h3>Second</h3></a>""",
+        })
+        self.check_links(batches, [("https://bunkr.cr/a/abc", "First"), ("https://bunkr.cr/a/def", "Second")])
+
+    def test_listal_people_link_to_pictures(self):
+        batches = self.pages(LISTAL, {
+            "https://www.listal.com/search/person/A%20%26%20B": """
+                <div class="sortfilterbox"></div>
+                <div><b><a href="/actor">Actor</a></b><span data-area="person"></span></div>
+                <div><b><a href="/movie">Movie</a></b><span data-area="movie"></span></div>""",
+        })
+        self.check_links(batches, [("https://www.listal.com/actor/pictures", "Actor")])
+
+    def test_scrolller_load_more_only_emits_new_collections(self):
+        batches = self.pages(SCROLLLER, {
+            "https://scrolller.com/search/collections/A%20%26%20B": """
+                <a href="/r/first"><div class="x_name">First</div><div>100 Posts</div></a>
+                <button onclick="const a=document.querySelector('a').cloneNode(true);a.href='/r/second';
+                  a.firstChild.textContent='Second';this.replaceWith(a)">Load more</button>""",
+        })
+        self.assertEqual(len(batches), 2)
+        self.check_links(batches, [("https://scrolller.com/r/first", "First"),
+                                   ("https://scrolller.com/r/second", "Second")])
+
+    def test_reddit_uses_gallery_dl_search_and_returns_post_once(self):
+        post = dict(id="abc123", title="A & B", created_utc=1700000000, is_self=False,
+                    permalink="/r/photos/comments/abc123/title/", url="https://i.redd.it/test.jpg")
+        with patch("gallery_dl.extractor.reddit.RedditAPI.submissions_subreddit",
+                   return_value=[(post, ())]) as search:
+            batches = list(PROVIDERS[REDDIT].forum_pages(Mock(), "A & B", self.settings, print))
+        search.assert_called_once_with("/search", {"q": "A & B", "type": "link", "restrict_sr": "0"})
+        self.check_links(batches, [("https://www.reddit.com/r/photos/comments/abc123/title/", "A & B")])

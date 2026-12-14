@@ -9,12 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added Scrolller collections, Reddit posts, Bellazon threads, Listal picture galleries, and Bunkr albums to **Forums**. Selected results can be sent to **Links**.
 - Added RedGIFs, EroMe, and Imgur to **Search** and **Links**, including direct MP4 downloads.
 - Added RedGIFs niche searches and EroMe and Imgur album searches to **Forums**.
 - Added a **Video** icon in both provider lists for sites with direct MP4 support or a matching yt-dlp extractor.
 - Added yt-dlp support for videos that gallery-dl delegates to it, including Pinterest HLS streams.
 - Added Baidu Images and Startpage Images to **Search**, with previews and full-resolution image downloads.
-- Added a **Quote queries** setting for each search provider. Quoting defaults to off for FamousBoard, Pictoa, and RedGIFs and on for all other providers.
+- Added a **Quote queries** setting for each provider. Quoting defaults to off for FamousBoard, Pictoa, RedGIFs, Scrolller, Listal, and Bunkr.
 - Added Phun thread searches and Pictoa album searches to **Forums**.
 - Added **Forums** to search all enabled providers with the shared query, filter results by title, and send selected threads, galleries, and boards to Links.
 - Added a semicolon-separated list of words to hide matching thread titles in **Forums**. Clicking **Filter** saves the list for future sessions.
