@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QCheckBox, QHeaderView, QMessageBox, QPushButton, QSpinBox, QTabBar, QToolButton
 
@@ -25,6 +25,68 @@ class ProviderTests(unittest.TestCase):
 
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
+
+    def click_header(self, table, column):
+        header = table.horizontalHeader()
+        x = header.sectionViewportPosition(column) + header.sectionSize(column) // 2
+        QTest.mouseClick(header.viewport(), Qt.LeftButton, pos=QPoint(x, header.height() // 2))
+
+    def test_provider_sort_cycle_and_live_changes(self):
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        table = window.sites
+        window.add_site("www.google.com")
+        window.show()
+        self.app.processEvents()
+
+        def sites():
+            return [table.item(i, 0).data(Qt.UserRole) for i in range(table.rowCount())]
+
+        self.click_header(table, 0)
+        window.add_site("viper.to")
+        original = list(window.added_sites)
+        self.assertEqual(sites(), ["www.google.com", "kagi.com", "viper.to"])
+        self.click_header(table, 0)
+        self.assertEqual(sites(), ["viper.to", "kagi.com", "www.google.com"])
+        self.click_header(table, 0)
+        self.assertEqual(sites(), original)
+        window.set_last_used("kagi.com", (date.today() - timedelta(days=10)).isoformat())
+        self.click_header(table, 1)
+        window.set_last_used("viper.to", (date.today() - timedelta(days=2)).isoformat())
+        self.assertEqual(sites(), ["viper.to", "kagi.com", "www.google.com"])
+        self.click_header(table, 2)
+        self.assertEqual(sites()[0], "viper.to")
+        self.assertEqual(list(window.added_sites), original)
+        self.assertEqual(json.loads(window.settings.values["providers/added"]), original)
+
+    def test_manage_sort_preserves_filter_and_actions(self):
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        dialog = ProviderDialog(window)
+        dialog.show()
+        self.app.processEvents()
+        table = dialog.table
+        dialog.search.setText("google")
+        for column in range(4):
+            for reverse in (False, True, None):
+                self.click_header(table, column)
+                rows = range(table.rowCount())
+                hosts = [table.item(i, 1).text() for i in rows]
+                self.assertEqual([hosts[i] for i in rows if not table.isRowHidden(i)], ["www.google.com"])
+                for i in rows:
+                    self.assertIs(table.cellWidget(i, 3), dialog.buttons[hosts[i]])
+                if reverse is None:
+                    self.assertEqual(hosts, list(window.catalog))
+                else:
+                    values = [(table.item(i, 0).text().casefold(), hosts[i],
+                               table.item(i, 2).data(Qt.AccessibleTextRole),
+                               table.cellWidget(i, 3).text())[column] for i in rows]
+                    self.assertEqual(values, sorted(values, reverse=reverse))
+        self.click_header(table, 3)
+        dialog.buttons["www.google.com"].click()
+        actions = [table.cellWidget(i, 3).text() for i in range(table.rowCount())]
+        self.assertEqual(actions, sorted(actions))
+        self.assertIn("www.google.com", window.added_sites)
 
     def test_manage_providers_filters_and_updates_membership_and_search(self):
         window = Window(no_profile=True)

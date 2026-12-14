@@ -449,6 +449,52 @@ def set_provider_row(table, row, name, site, first, second):
         table.setItem(row, column, item)
 
 
+class ProviderItem(QTableWidgetItem):
+    def __lt__(self, other):
+        return self.sort_key < other.sort_key
+
+
+class ProviderTable(QTableWidget):
+    def __init__(self, labels):
+        super().__init__(0, len(labels))
+        self.setHorizontalHeaderLabels(labels)
+        self.setItemDelegateForColumn(2, CapabilityDelegate(self))
+        self.verticalHeader().hide()
+        self.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.setSelectionBehavior(QTableWidget.SelectRows)
+        self.next_position = 0
+        header = self.horizontalHeader()
+        header.setSortIndicator(-1, Qt.AscendingOrder)
+        header.setSortIndicatorShown(True)
+        header.setSortIndicatorClearable(True)
+        header.sortIndicatorChanged.connect(self.apply_sort)
+
+    def append_provider(self, name, site, first, second):
+        row = self.rowCount()
+        self.insertRow(row)
+        first.position = self.next_position
+        self.next_position += 1
+        set_provider_row(self, row, name, site, first, second)
+
+    def apply_sort(self):
+        header = self.horizontalHeader()
+        column = header.sortIndicatorSection()
+        # Sort through the first item so icon and button columns can supply keys too.
+        for row in range(self.rowCount()):
+            first = self.item(row, 0)
+            if column == -1:
+                first.sort_key = first.position
+            elif column == 2:
+                first.sort_key = self.item(row, 2).data(Qt.AccessibleTextRole)
+            elif column == 3:
+                first.sort_key = self.cellWidget(row, 3).text()
+            elif column == 1:
+                first.sort_key = self.item(row, 1).data(Qt.UserRole)
+            else:
+                first.sort_key = first.text().casefold()
+        self.model().sort(0, Qt.AscendingOrder if column == -1 else header.sortIndicatorOrder())
+
+
 class ProviderDialog(QDialog):
     def __init__(self, window):
         super().__init__(window)
@@ -460,20 +506,16 @@ class ProviderDialog(QDialog):
         self.search.setPlaceholderText("Search by site name or hostname")
         self.search.setClearButtonEnabled(True)
         layout.addWidget(self.search)
-        self.table = QTableWidget(0, 4)
-        self.table.setItemDelegateForColumn(2, CapabilityDelegate(self.table))
-        self.table.setHorizontalHeaderLabels(["Site name", "Hostname", "Supports", "Action"])
+        self.table = ProviderTable(["Site name", "Hostname", "Supports", "Action"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
-        self.table.verticalHeader().hide()
-        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.table.setSelectionBehavior(QTableWidget.SelectRows)
         layout.addWidget(self.table)
         self.buttons = {}
         for site in window.catalog:
             self.add_row(site)
         self.search.textChanged.connect(self.filter_sites)
+        self.table.model().layoutChanged.connect(lambda: self.filter_sites(self.search.text()))
         self.add_all = button("Add All", lambda: self.set_all(True))
         self.remove_all = button("Remove All", lambda: self.set_all(False))
         footer = row(self.add_all, self.remove_all)
@@ -486,9 +528,10 @@ class ProviderDialog(QDialog):
 
     def add_row(self, site):
         i = self.table.rowCount()
-        self.table.insertRow(i)
         name = self.owner.catalog[site][0]
-        set_provider_row(self.table, i, name, site, QTableWidgetItem(name), QTableWidgetItem(site))
+        hostname = QTableWidgetItem(site)
+        hostname.setData(Qt.UserRole, site.casefold())
+        self.table.append_provider(name, site, ProviderItem(name), hostname)
         action = button("", lambda: self.toggle(site))
         action.setToolTip(self.table.item(i, 2).toolTip())
         action.setAutoDefault(False)
@@ -499,6 +542,8 @@ class ProviderDialog(QDialog):
     def update_action(self, site):
         added = site in self.owner.added_sites
         self.buttons[site].setText("Remove" if added else "Add")
+        if self.table.horizontalHeader().sortIndicatorSection() == 3:
+            self.table.apply_sort()
 
     def toggle(self, site):
         if site in self.owner.added_sites:
@@ -1010,19 +1055,14 @@ class Window(QMainWindow):
         self.providers_dock = QDockWidget("Providers", self)
         panel = QWidget()
         layout = QVBoxLayout(panel)
-        self.sites = QTableWidget(0, 3)
-        self.sites.setItemDelegateForColumn(2, CapabilityDelegate(self.sites))
-        self.sites.setHorizontalHeaderLabels(["Site", "Last", "Supports"])
+        self.sites = ProviderTable(["Site", "Last", "Supports"])
         header = self.sites.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.Interactive)
         supports_width = header.sectionSizeHint(2)
         for column, width in enumerate((145, 85, supports_width)):
             self.sites.setColumnWidth(column, width)
         header.setStretchLastSection(True)
-        self.sites.verticalHeader().hide()
-        self.sites.setSelectionBehavior(QTableWidget.SelectRows)
         self.sites.setSelectionMode(QTableWidget.SingleSelection)
-        self.sites.setEditTriggers(QTableWidget.NoEditTriggers)
         self.sites.setContextMenuPolicy(Qt.CustomContextMenu)
         self.sites.customContextMenuRequested.connect(self.provider_menu)
         self.sites.cellDoubleClicked.connect(
@@ -1048,20 +1088,27 @@ class Window(QMainWindow):
     def refresh_last_used(self):
         for site in self.added_sites:
             self.update_last_used_cell(site)
+        if self.sites.horizontalHeader().sortIndicatorSection() == 1:
+            self.sites.apply_sort()
 
     def update_last_used_cell(self, site):
         used = self.settings.value(f"providers/{site}/last_used", "")
-        text = "Never"
-        if used == "failing":
-            text = used
-        elif used:
+        if used in ("", "failing"):
+            text = "Never" if used == "" else used
+            key = (1, text)
+        else:
             days = (date.today() - date.fromisoformat(used)).days
             text = "1 day ago" if days == 1 else f"{days} days ago"
-        self.added_sites[site].last_used.setText(text)
+            key = (0, days)
+        item = self.added_sites[site].last_used
+        item.setText(text)
+        item.setData(Qt.UserRole, key)
 
     def set_last_used(self, site, used):
         self.settings.setValue(f"providers/{site}/last_used", used)
         self.update_last_used_cell(site)
+        if self.sites.horizontalHeader().sortIndicatorSection() == 1:
+            self.sites.apply_sort()
 
     def provider_menu(self, point):
         item = self.sites.itemAt(point)
@@ -1171,18 +1218,18 @@ class Window(QMainWindow):
             self.show_link_provider_warning()
 
     def insert_site(self, site):
-        i = self.sites.rowCount()
-        self.sites.insertRow(i)
-        host = QTableWidgetItem(site.removeprefix("www."))
+        host = ProviderItem(site.removeprefix("www."))
         host.setData(Qt.UserRole, site)
         action = QAction("Open in Chrome", self)
         action.triggered.connect(lambda: self.open_browser(self.catalog[site][1], str(self.profiles.profile)))
         self.added_sites[site] = ProviderRow(host, QTableWidgetItem(), action)
         checked = self.settings.value("enabled/" + site, False, type=bool)
         host.setCheckState(Qt.Checked if checked else Qt.Unchecked)
-        set_provider_row(self.sites, i, self.catalog[site][0], site, host, self.added_sites[site].last_used)
+        self.sites.append_provider(self.catalog[site][0], site, host, self.added_sites[site].last_used)
         self.update_last_used_cell(site)
-        self.sites.setCurrentCell(i, 0)
+        if self.sites.horizontalHeader().sortIndicatorSection() != -1:
+            self.sites.apply_sort()
+        self.sites.setCurrentItem(host)
 
     def toggle_site(self, item):
         if item.column() != 0:
