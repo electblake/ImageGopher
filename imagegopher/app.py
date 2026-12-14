@@ -780,7 +780,7 @@ class Window(QMainWindow):
         capability = "Links" if tab is self.links else "Galleries" if tab is self.galleries else "Search"
         if capability != self.capability:
             self.capability = capability
-            self.source_header.setText("Provider" if capability == "Search" else "Action")
+            self.source_header.setVisible(capability != "Search")
             self.history_filter.clear()
             self.populate_history()
 
@@ -891,7 +891,8 @@ class Window(QMainWindow):
         self.history_list.setMinimumWidth(self.history_list.fontMetrics().horizontalAdvance("0" * 40))
         self.history_list.setSelectionMode(QListWidget.NoSelection)
         self.history_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.source_header = QLabel("Provider")
+        self.source_header = QLabel("Action")
+        self.source_header.hide()
         results_header = QLabel("Results")
         results_header.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         age_header = QLabel("When")
@@ -1216,8 +1217,7 @@ class Window(QMainWindow):
         self.query.setFocus()
 
     def add_search_choice(self, search, position):
-        provider = self.ALL_PROVIDERS if search["provider"] == ENABLED else search["provider"]
-        text = f"{search['query']} — {provider} — {search['created']}"
+        text = f"{search['query']} — {search['created']}"
         self.history.insertItem(position, text, search["id"])
         self.history.setItemData(position, search["query"], Qt.UserRole + 1)
 
@@ -1229,13 +1229,12 @@ class Window(QMainWindow):
 
     def add_search_row(self, search, count, position):
         key = search["id"]
-        provider = self.ALL_PROVIDERS if search["provider"] == ENABLED else search["provider"]
-        self.add_history_row(search["query"], provider.removesuffix(" Images"), search["created"],
+        self.add_history_row(search["query"], None, search["created"],
                              count, position, lambda: self.load_search(self.history.findData(key)),
                              lambda: self.delete_searches({key}))
 
     def add_history_row(self, title, source, created, count, position, on_load, on_delete):
-        text = f"{title} — {source} — {created}"
+        text = f"{title} — {created}" if source is None else f"{title} — {source} — {created}"
         item = QListWidgetItem()
         item.setData(Qt.UserRole, title)
         self.history_list.insertItem(position, item)
@@ -1245,7 +1244,8 @@ class Window(QMainWindow):
         layout.setContentsMargins(6, 2, 4, 2)
         layout.setSpacing(4)
         layout.addWidget(HistoryLabel(title, text), 2)
-        layout.addWidget(HistoryLabel(source, text), 1)
+        if source is not None:
+            layout.addWidget(HistoryLabel(source, text), 1)
         results = QLabel(f"{count:,}")
         results.setObjectName("results")
         results.setAccessibleName("Results")

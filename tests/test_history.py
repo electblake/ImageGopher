@@ -48,7 +48,10 @@ class HistoryTests(unittest.TestCase):
         self.app.processEvents()
         entry = rows.itemWidget(rows.item(0))
         labels = entry.findChildren(QLabel)
-        self.assertIn(query, labels[0].toolTip())
+        self.assertTrue(self.window.source_header.isHidden())
+        self.assertEqual(len(labels), 3)
+        self.assertEqual(labels[0].toolTip(), f"{query} — 2026-12-13 17:20")
+        self.assertEqual(self.window.history.itemText(0), labels[0].toolTip())
         self.assertLess(len(labels[0].text()), len(query))
         cells = labels + self.row_buttons(0)
         for left, right in zip(cells, cells[1:]):
