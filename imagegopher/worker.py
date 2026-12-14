@@ -234,6 +234,14 @@ def scan_links(profile, links, providers):
     seen = {}
     supported = []
     pending = []
+    last_update = None
+
+    def progress(force=False):
+        nonlocal last_update
+        now = monotonic()
+        if force or last_update is None or now - last_update >= 0.2:
+            emit("scan_progress", index, len(links), pages, len(seen), len(supported) + len(pending))
+            last_update = now
 
     def publish():
         if pending:
@@ -250,6 +258,7 @@ def scan_links(profile, links, providers):
             return False
         if is_gallery_list(source):
             publish()
+            progress(force=True)
             log(f"Finding galleries on {url}")
             collect(gallery_links(source))
         else:
@@ -259,6 +268,7 @@ def scan_links(profile, links, providers):
     def collect(links):
         for url in links:
             resolve(url)
+            progress()
         publish()
 
     def log(message):
@@ -267,7 +277,9 @@ def scan_links(profile, links, providers):
     scanned = set()
     with ExitStack() as stack:
         page = None
-        for url in links:
+        for index, url in enumerate(links):
+            pages = 0
+            progress()
             for name, scanner in scanners:
                 if target_url := scanner.scan_target(url):
                     break
@@ -280,6 +292,7 @@ def scan_links(profile, links, providers):
                 continue
             scanned.add(target_url)
             publish()
+            progress(force=True)
             emit("log", f"Scanning {target_url}")
             if page is None:
                 context = stack.enter_context(browser.browser_context(profile, headless=True))
@@ -291,6 +304,8 @@ def scan_links(profile, links, providers):
                 page.set_default_timeout(settings["timeout"])
                 for address, discovered in scanner.pages(page, target_url, log, settings["index_interval"]):
                     collect(discovered)
+                    pages += 1
+                    progress(force=True)
                     log(f"Found {len(discovered)} post links on {address} · {len(supported)} supported so far")
         publish()
     log(f"Checked {len(seen)} unique links with gallery-dl")

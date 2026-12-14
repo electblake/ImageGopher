@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Standardized History across all workflows with **Query / URL**, **Results**, and **When** columns.
 - Shared the Chrome verification prompt between Search and Forums. Chrome stays minimized until you bring it forward and minimizes again after FamousBoard verification.
 - Applied provider timeouts and page spacing to thread scans, with a three-second default interval for FamousBoard.
+- Updated **Scan for Links** to show the percentage of input URLs completed, the current URL number, pages scanned in the current thread, and counts of unique links checked and supported links found.
 - Moved gallery list scanning into **Scan for Links** and transferred saved Galleries history to Links.
 - Added worker numbers, saved and skipped file counts, and exit codes to gallery download logs.
 

@@ -71,6 +71,9 @@ class PartialScanTests(unittest.TestCase):
         self.assertIn("HTTP 429", self.window.output.toPlainText())
         self.assertIn("Retry-After: 60", self.window.output.toPlainText())
         self.assertEqual(self.tab.selected(), expected)
+        self.assertEqual(self.window.progress.value(), 0)
+        self.assertIn("2 pages scanned", self.window.progress_text.text())
+        self.assertIn("2 supported", self.window.progress_text.text())
         row, = db.execute("SELECT id, operation, urls FROM scans").fetchall()
         self.assertEqual(row[1], "Partial")
         self.assertEqual(json.loads(row[2]), expected)
@@ -83,12 +86,27 @@ class PartialScanTests(unittest.TestCase):
         self.assertEqual(self.tab.selected(), expected)
         self.assertEqual(self.tab.inputs, [self.thread])
 
+    def test_progress_counts_inputs_separately_from_discovered_links(self):
+        w = self.window
+        self.assertEqual((w.progress.value(), w.progress.maximum()), (0, 1))
+        self.deliver("scan_progress", 3, 10, 12, 7100, 6752)
+        self.assertEqual((w.progress.value(), w.progress.maximum()), (3, 10))
+        self.assertIn("30%", w.progress.text())
+        self.assertEqual(w.progress_text.text(),
+                         "URL 4/10 · 12 pages scanned · 7,100 unique links checked · 6,752 supported")
+        self.deliver("scan_progress", 4, 10, 0, 7100, 6752)
+        self.assertNotIn("pages", w.progress_text.text())
+        self.assertEqual(w.progress.value(), 4)
+
     def test_success_completes_one_history_entry(self):
         urls = ["https://example.org/1.jpg", "https://example.org/2.jpg"]
         for url in urls:
             self.deliver("scan_links_batch", [url])
         self.deliver("scanned")
+        self.assertEqual(self.window.progress.value(), 1)
         self.window.worker_finished(0)
+        self.assertTrue(self.window.progress.isHidden())
+        self.assertEqual(self.window.progress.format(), "%p%")
         row, = self.window.db.execute("SELECT operation, urls FROM scans").fetchall()
         self.assertEqual(row["operation"], "Scan")
         self.assertEqual(json.loads(row["urls"]), urls)

@@ -1452,6 +1452,12 @@ class Window(QMainWindow):
         self.activity_dock.show()
         self.progress.setRange(0, 0)
         self.progress.show()
+        if self.action == "scan_links":
+            self.progress.setRange(0, len(job["links"]))
+            self.progress.setValue(0)
+            self.progress.setFormat("%v / %m URLs complete (%p%)")
+            self.progress_text.setText("Starting scan…")
+            self.progress_text.show()
         if self.action == "download":
             job["threads"] = self.download_threads.value()
             job["threads_per_host"] = self.threads_per_host.value()
@@ -1693,10 +1699,20 @@ class Window(QMainWindow):
             elif kind == "forums":
                 self.forums.append_results(data[0])
                 self.done = self.forums.summary.text()
+            elif kind == "scan_progress":
+                completed, total, pages, checked, supported = data
+                self.progress.setMaximum(total)
+                self.progress.setValue(completed)
+                detail = f"URL {completed + 1}/{total}"
+                if pages:
+                    detail += f" · {pages:,} {'page' if pages == 1 else 'pages'} scanned"
+                self.progress_text.setText(f"{detail} · {checked:,} unique links checked · {supported:,} supported")
             elif kind == "scan_links_batch":
                 self.links.append_scanned(data[0])
                 self.record_scan_progress(kind)
             elif kind == "scanned":
+                self.progress.setValue(self.progress.maximum())
+                self.progress_text.setText(self.links.summary.text())
                 self.record_scan_progress(kind)
             elif kind == "checked":
                 self.links.show_checked(data[0])
@@ -1825,6 +1841,7 @@ class Window(QMainWindow):
         if self.action == "download_links":
             self.link_timer.stop()
             self.link_activity.hide()
+        if self.action in ("scan_links", "download_links"):
             self.progress.resetFormat()
         if self.meter is not None:
             self.log(str(self.meter))
