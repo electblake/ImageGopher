@@ -84,7 +84,6 @@ class Provider:
     supports_forums = False
     supports_search = True
     supports_links = False
-    supports_galleries = False
     visible = False
     source_referer = False
 

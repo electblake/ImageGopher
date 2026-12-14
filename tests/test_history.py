@@ -63,13 +63,13 @@ class HistoryTests(unittest.TestCase):
         window.db.executemany("""
             INSERT INTO scans(capability, operation, query, inputs, urls, supported)
             VALUES(?, ?, ?, '["https://example.org/"]', '["a","b"]', '["a"]')""",
-            [("Links", "Check", "Photos"), ("Galleries", "Find", ""), ("Forums", "Viper", "Photos")])
+            [("Links", "Check", "Photos"), ("Forums", "Viper", "Photos")])
         window.db.commit()
         window.setAttribute(Qt.WA_DontShowOnScreen)
         window.show()
         rows = window.history_list
         for tab, title, count in [(window.search_tab, "21", "1"), (window.links, "Photos", "1"),
-                                  (window.galleries, "https://example.org/", "2"), (window.forums, "Photos", "2")]:
+                                  (window.forums, "Photos", "2")]:
             window.tabs.setCurrentWidget(tab)
             self.app.processEvents()
             headers = window.history_dock.widget().findChildren(QLabel, options=Qt.FindDirectChildrenOnly)
@@ -79,6 +79,20 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(results.text(), count)
             self.assertEqual(results.width(), headers[1].width())
             self.assertEqual(age.width(), headers[2].width())
+
+    def test_saved_gallery_lists_move_to_links(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        db = library(root)
+        db.executescript("""
+            PRAGMA user_version = 1;
+            INSERT INTO scans(capability, operation, query, inputs, urls)
+            VALUES('Galleries', 'Find', '', '["profile"]', '["gallery"]');
+        """)
+        db.close()
+        db = library(root)
+        self.addCleanup(db.close)
+        row, = db.execute("SELECT capability, operation, inputs, urls FROM scans")
+        self.assertEqual(tuple(row), ("Links", "Scan", '["profile"]', '["gallery"]'))
 
     def test_limit_per_site_persists_across_restarts(self):
         self.assertEqual(self.window.limit.value(), 500)

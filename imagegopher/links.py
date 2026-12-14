@@ -35,7 +35,7 @@ class ForumsTab(QWidget):
         self.filter_titles.setChecked(True)
         layout.addWidget(self.filter_titles)
         self.results = QListWidget()
-        self.results.setAccessibleName("Forum threads and galleries")
+        self.results.setAccessibleName("Forum threads, boards and galleries")
         self.results.setSelectionMode(QAbstractItemView.ExtendedSelection)
         layout.addWidget(self.results, 1)
         bottom = QHBoxLayout()
@@ -101,70 +101,6 @@ class ForumsTab(QWidget):
         self.update_selection()
 
 
-class GalleriesTab(QWidget):
-    scan_requested = Signal(list)
-    send_requested = Signal(list)
-
-    def __init__(self):
-        super().__init__()
-        layout = QVBoxLayout(self)
-        self.input = QPlainTextEdit()
-        self.input.setAccessibleName("Gallery source URLs")
-        self.input.setPlaceholderText("Paste gallery listing URLs, one per line")
-        self.input.setLineWrapMode(QPlainTextEdit.NoWrap)
-        self.input.setFixedHeight(5 * self.input.fontMetrics().lineSpacing() + 32)
-        self.input.setTabChangesFocus(True)
-        layout.addWidget(self.input)
-
-        actions = QHBoxLayout()
-        self.scan = QPushButton("Find galleries")
-        self.stop = QPushButton("Stop")
-        self.stop.setEnabled(False)
-        self.clear = QPushButton("Clear")
-        self.summary = QLabel()
-        for control in (self.scan, self.stop, self.clear):
-            actions.addWidget(control)
-        actions.addStretch()
-        actions.addWidget(self.summary)
-        layout.addLayout(actions)
-
-        self.results = QPlainTextEdit()
-        self.results.setAccessibleName("Gallery links")
-        self.results.setReadOnly(True)
-        self.results.setLineWrapMode(QPlainTextEdit.NoWrap)
-        self.results.setPlaceholderText("Review the links found by gallery-dl before sending them to Links.")
-        layout.addWidget(self.results, 1)
-        self.send = QPushButton("Send to Links")
-        layout.addWidget(self.send, 0, Qt.AlignRight)
-        self.busy = False
-        self.input.textChanged.connect(self.reset)
-        self.clear.clicked.connect(self.input.clear)
-        self.scan.clicked.connect(self.reset)
-        self.scan.clicked.connect(lambda: self.scan_requested.emit(self.inputs))
-        self.send.clicked.connect(lambda: self.send_requested.emit(self.urls))
-        self.reset()
-
-    def reset(self):
-        self.inputs = input_urls(self.input)
-        self.urls = []
-        self.results.clear()
-        self.summary.clear()
-        self.controls(self.busy)
-
-    def show_results(self, urls):
-        self.urls = urls
-        self.results.setPlainText("\n".join(urls))
-        self.summary.setText("1 gallery link" if len(urls) == 1 else f"{len(urls)} gallery links")
-        self.controls(self.busy)
-
-    def controls(self, busy):
-        self.busy = busy
-        self.input.setReadOnly(busy)
-        self.scan.setEnabled(bool(self.inputs) and not busy)
-        self.clear.setEnabled(not self.input.document().isEmpty() and not busy)
-        self.send.setEnabled(bool(self.urls) and not busy)
-
-
 class LinksTab(QWidget):
     scan_requested = Signal(list)
     check_requested = Signal(list)
@@ -182,7 +118,7 @@ class LinksTab(QWidget):
         query_row.addWidget(self.query)
         layout.addLayout(query_row)
         self.input = QPlainTextEdit()
-        self.input.setPlaceholderText("Paste page URLs or direct links, one per line")
+        self.input.setPlaceholderText("Paste gallery lists, pages or direct links, one per line")
         self.input.setAccessibleName("Links, one per line")
         self.input.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.input.setTabChangesFocus(True)
@@ -211,7 +147,7 @@ class LinksTab(QWidget):
 
         actions = QHBoxLayout()
         self.scan = QPushButton("Scan for Links")
-        self.scan.setToolTip("Scan provider pages, keep direct links and check discovered URLs with gallery-dl.")
+        self.scan.setToolTip("Expand gallery lists, scan pages and keep links supported by gallery-dl.")
         self.stop = QPushButton("Stop")
         self.stop.setEnabled(False)
         self.clear = QPushButton("Clear")

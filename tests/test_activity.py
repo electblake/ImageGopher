@@ -154,9 +154,32 @@ class ActivityTests(unittest.TestCase):
         self.assertIn("512 KiB/s · three.jpg", w.link_activity.item(0).text())
         self.event("file_saved", "three.jpg")
         self.event("link_complete", 1, url, 0)
+        self.assertIn(f"Worker 1 · gallery-dl item 1 · 2 saved · 1 skipped · exit code 0 · {url}",
+                      w.output.toPlainText())
         w.worker_finished(0)
         self.assertIn("2 files saved · 1 skipped", w.status.text())
         self.assertFalse(w.link_timer.isActive())
+
+    def test_partial_gallery_reports_successes_separately_from_worker_errors(self):
+        w = self.window
+        w.path.setText(str(w.root))
+        links = ["https://www.imagefap.com/gallery.php?gid=1", "https://www.imagefap.com/gallery.php?gid=2"]
+        w.start_download_links(links)
+        self.event("link_start", links[0])
+        self.event("file_saved", "first.jpg")
+        self.process.readAllStandardError.return_value = b"502 Bad Gateway\n"
+        w.stderr(self.process)
+        self.event("file_saved", "third.jpg")
+        self.event("link_complete", 1, links[0], 4)
+        self.event("link_start", links[1])
+        self.event("file_saved", "fourth.jpg")
+        self.event("link_complete", 2, links[1], 0)
+        w.worker_finished(4)
+        output = w.output.toPlainText()
+        self.assertIn("Worker 1 · 502 Bad Gateway", output.splitlines())
+        self.assertIn(f"Worker 1 · gallery-dl item 1 · 2 saved · 0 skipped · exit code 4 · {links[0]}", output)
+        self.assertIn(f"Worker 1 · gallery-dl item 2 · 1 saved · 0 skipped · exit code 0 · {links[1]}", output)
+        self.assertEqual((w.files_saved, w.link_failures), (3, 1))
 
     def test_download_settings_persist_and_reach_worker(self):
         dock = self.window.downloads_dock

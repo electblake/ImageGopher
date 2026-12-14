@@ -63,10 +63,36 @@ def check_links(links: list[str]) -> list[str]:
     return [url for url in links if url in supported]
 
 
-def extract_gallery_links(url: str) -> list[str]:
-    """Return first-level queued links without following them or downloading media."""
-    with config.apply([(("extractor",), "retries", 0)]):
-        return [link for kind, link, _ in extractor.find(url) if kind == Message.Queue]
+# Only queue-only listings belong here. A "user" or "folder" extractor
+# on another site may download media directly.
+GALLERY_LISTS = {
+    "deviantart": {"user"},
+    "erome": {"search", "user"},
+    "imagechest": {"user"},
+    "imagefap": {"folder", "user"},
+    "pinterest": {"user"},
+    "pixnet": {"folder", "user"},
+    "pornpics": {"category", "listing", "search", "tag"},
+    "slickpic": {"user"},
+    "xhamster": {"user"},
+    "xvideos": {"user"},
+}
+
+
+def is_gallery_list(source) -> bool:
+    if source.category == "flickr" and source.subcategory == "album":
+        # Flickr uses one pattern for both /albums and /albums/<id>.
+        return source.groups[1] is None
+    return source.subcategory == "albums" or (
+        source.category in GALLERY_LISTS and source.subcategory in GALLERY_LISTS[source.category]
+    )
+
+
+def gallery_links(source):
+    """Yield queued child URLs without running a download job."""
+    for kind, link, _ in source:
+        if kind == Message.Queue:
+            yield link
 
 
 class GalleryProgress:
@@ -131,8 +157,6 @@ def download_batch(links, directories, lock_dir, emit, resolve_conflicts, names)
     config.set(("extractor",), "directory", [])
     config.set(("extractor",), "skip", "enumerate" if resolve_conflicts else True)
     config.set(("extractor", "directlink"), "filename", "{filename}.{extension}")
-    config.set(("extractor",), "retries", 0)
-    config.set(("extractor",), "fallback", False)
     config.set(("output",), "mode", "null")
     config.set(("downloader", "http"), "progress", 0.25)
     status = 0

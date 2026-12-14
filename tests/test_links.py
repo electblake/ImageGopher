@@ -26,54 +26,59 @@ class LinksTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
 
-    def test_gallery_worker_and_handoff_after_reordering(self):
+    def test_gallery_lists_expand_in_links_and_restore_from_history(self):
         window = Window(no_profile=True)
         self.addCleanup(window.close)
-        tab = window.galleries
-        window.tabs.tabBar().moveTab(2, 0)
+        tab = window.links
+        window.tabs.tabBar().moveTab(1, 0)
         window.tabs.setCurrentWidget(tab)
-        existing = "https://example.org/photo.jpg"
-        window.links.input.setPlainText(existing)
-        window.links.query.setText("Collection")
+        direct = "https://example.org/photo.jpg"
         first = "https://www.deviantart.com/example"
         second = "https://www.deviantart.com/another"
-        tab.input.setPlainText("\n".join([first, first + "/", existing, second]))
-        self.assertFalse(tab.send.isEnabled())
+        inputs = [first, first + "/", direct, second, first + "/gallery"]
+        tab.input.setPlainText("\n".join(inputs))
+        tab.query.setText("Collection")
         tab.scan.click()
         self.assertTrue(tab.input.isReadOnly())
         self.assertTrue(window.process.waitForFinished(15000))
         self.assertEqual(window.process.exitCode(), 0, window.output.toPlainText())
-        expected = [first + "/gallery", second + "/gallery"]
-        self.assertEqual(tab.results.toPlainText().splitlines(), expected)
-        tab.send.click()
-        self.assertIs(window.tabs.currentWidget(), window.links)
-        self.assertFalse(window.history_dock.isHidden())
-        self.assertEqual(window.history_list.count(), 0)
-        self.assertEqual(window.links.query.text(), "Collection")
-        window.tabs.setCurrentWidget(tab)
+        expected = [first + "/gallery", direct, second + "/gallery"]
+        self.assertEqual(tab.selected(), expected)
+        self.assertEqual(set(tab.host_filters), {"example.org", "deviantart.com"})
         tab.clear.click()
         rows = window.history_list
         rows.itemWidget(rows.item(0)).findChildren(QPushButton)[0].click()
-        self.assertEqual(tab.urls, expected)
-        tab.send.click()
-        self.assertEqual(window.links.input.toPlainText().splitlines(), [existing, *expected])
-        self.assertEqual(window.links.results.rowCount(), 0)
-        window.tabs.setCurrentWidget(window.search_tab)
-        self.assertFalse(window.history_dock.isHidden())
+        self.assertEqual(tab.inputs, inputs)
+        self.assertEqual(tab.query.text(), "Collection")
+        self.assertEqual(tab.selected(), expected)
 
-    def test_gallery_scan_without_queued_links(self):
-        window = Window(no_profile=True)
-        self.addCleanup(window.close)
-        tab = window.galleries
-        tab.input.setPlainText("https://example.org/photo.jpg")
-        tab.scan.click()
-        self.assertTrue(window.process.waitForFinished(15000))
-        self.assertEqual(window.process.exitCode(), 0, window.output.toPlainText())
-        self.assertEqual(tab.summary.text(), "0 gallery links")
-        self.assertFalse(tab.send.isEnabled())
-        tab.clear.click()
-        self.assertFalse(tab.scan.isEnabled())
-        self.assertEqual(tab.summary.text(), "")
+    def test_flickr_album_list_expands_but_single_album_stays_local(self):
+        listing = "https://www.flickr.com/photos/artist/albums"
+        album = listing + "/12345"
+        with patch("gallery_dl.extractor.flickr.FlickrAPI") as api, patch("imagegopher.worker.emit"):
+            api.return_value.urls_lookupUser.return_value = {"nsid": "42", "path_alias": "artist"}
+            api.return_value.photosets_getList.return_value = [{"id": "12345"}]
+            self.assertEqual(scan_links(self.root, [listing, album], {}), [album])
+            api.return_value.photosets_getList.assert_called_once_with("42")
+            api.return_value.photosets_getPhotos.assert_not_called()
+
+    def test_nested_lists_from_page_share_deduplication_with_inputs(self):
+        profile = "https://www.imagefap.com/profile/artist"
+        folder = "https://www.imagefap.com/organizer/456"
+        gallery = "https://www.imagefap.com/gallery/123"
+        with (patch.object(browser, "browser_context"), patch("imagegopher.worker.emit"),
+              patch.object(browser, "page_links", return_value=[profile, folder]),
+              patch("gallery_dl.extractor.imagefap.ImagefapUserExtractor.folders", return_value=["456"]),
+              patch("gallery_dl.extractor.imagefap.ImagefapFolderExtractor.galleries",
+                    return_value=[("123", "Gallery", "Folder")]) as galleries):
+            self.assertEqual(scan_links(self.root, ["https://example.org/page", gallery], {}), [gallery])
+            galleries.assert_called_once()
+
+    def test_empty_listing_has_no_downloadable_rows(self):
+        with (patch("gallery_dl.extractor.pinterest.PinterestAPI.boards", return_value=[]),
+              patch.object(browser, "browser_context") as session, patch("imagegopher.worker.emit")):
+            self.assertEqual(scan_links(self.root, ["https://ca.pinterest.com/artist/"], {}), [])
+            session.assert_not_called()
 
     def test_supported_post_and_direct_image_do_not_open_chrome(self):
         links = ["https://viper.to/threads/12345-title?p=123#post123", "https://example.org/picture.jpg"]
@@ -254,6 +259,37 @@ class LinksTests(unittest.TestCase):
             paths["imx.to"].mkdir(parents=True)
         paths = link_directories(links, self.root, "{site}", "")
         self.assertEqual(paths["www.flickr.com"], self.root / "www.flickr.com")
+
+    def test_links_uses_gallery_dl_native_retry_for_transient_502(self):
+        requests = []
+        body = b"GIF89a" + bytes(100)
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                if len(requests) == 1:
+                    self.send_error(502)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "image/gif")
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        window.path.setText(str(self.root))
+        window.folder_format.setText("{site}")
+        window.start_download_links([f"http://127.0.0.1:{server.server_port}/photo.gif"])
+        self.assertTrue(window.process.waitForFinished(20000))
+        self.assertEqual(window.process.exitCode(), 0, window.output.toPlainText())
+        self.assertEqual(requests, ["/photo.gif", "/photo.gif"])
+        self.assertEqual((self.root / "127.0.0.1/photo.gif").read_bytes(), body)
+        self.assertEqual((window.link_count, window.files_saved, window.link_failures), (1, 1, 0))
 
     def test_gallery_batch_reports_missing_link_and_processes_later_urls(self):
         body = b"GIF89a" + bytes(100)

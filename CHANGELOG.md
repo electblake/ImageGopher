@@ -9,9 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Added **Forums** to search all enabled providers with the shared query, filter results by title, and send selected threads and galleries to Links.
+- Added **Forums** to search all enabled providers with the shared query, filter results by title, and send selected threads, galleries, and boards to Links.
 - Added Viper and FamousBoard thread searches and FamousBoard post link scanning.
-- Added ImageFap support for Forums, Links, and Galleries, with a configurable search page size. ImageFap searches stop at the first page without a matching title.
+- Added ImageFap support for Forums and Links, with a configurable search page size. ImageFap searches stop at the first page without a matching title.
+- Added Pinterest pin searches in Search and board searches in Forums. Both follow regional redirects and let you send selected results to Links.
 
 ### Changed
 
@@ -19,10 +20,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Standardized History across all workflows with **Query / URL**, **Results**, and **When** columns.
 - Shared the Chrome verification prompt between Search and Forums. Chrome stays minimized until you bring it forward and minimizes again after FamousBoard verification.
 - Applied provider timeouts and page spacing to thread scans, with a three-second default interval for FamousBoard.
+- Moved gallery list scanning into **Scan for Links** and transferred saved Galleries history to Links.
+- Added worker numbers, saved and skipped file counts, and exit codes to gallery download logs.
+
+### Removed
+
+- Removed the separate Galleries tab.
 
 ### Fixed
 
 - Kept supported links from completed pages available for download and in History when a scan stopped or a later page failed.
+- Restored native `gallery-dl` retries for temporary network failures and its built-in fallback URLs for downloads.
 
 ## [0.6.0] - 2026-12-13
 

@@ -31,10 +31,10 @@ from superqt import QRangeSlider
 from tqdm import tqdm
 
 from .library import ROOT, library
-from .links import ForumsTab, GalleriesTab, LinksTab
-from .outputs import NameOptions, collection_query, link_batches
+from .links import ForumsTab, LinksTab
+from .outputs import NameOptions, collection_query, image_domain, link_batches
 from .provider import AUTOMATIC, ENABLED, FAMOUSBOARD, IMAGEFAP, KAGI, SITES, WEB
-from .provider.registry import PROVIDERS
+from .provider.registry import LINK_SCANNERS, PROVIDERS
 from .updates import UpdateDialog
 
 PROVIDER_FIELDS = {
@@ -409,13 +409,17 @@ class CapabilityDelegate(QStyledItemDelegate):
             "Forums": QIcon(bubbles),
             "Search": QIcon.fromTheme(QIcon.ThemeIcon.SystemSearch),
             "Links": QIcon.fromTheme(QIcon.ThemeIcon.InsertLink),
-            "Galleries": QIcon.fromTheme(QIcon.ThemeIcon.CameraPhoto),
         }
+
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        size.setWidth(len(index.data(Qt.UserRole)) * (option.decorationSize.width() + 4))
+        return size
 
     def paint(self, painter, option, index):
         super().paint(painter, option, index)
         workflows = index.data(Qt.UserRole)
-        size = option.decorationSize.width()
+        size = min(option.decorationSize.width(), option.rect.width() // len(workflows) - 4)
         step = size + 4
         x = option.rect.x() + (option.rect.width() - len(workflows) * step + 4) // 2
         y = option.rect.y() + (option.rect.height() - size) // 2
@@ -432,8 +436,6 @@ def set_provider_row(table, row, name, site, first, second):
         workflows.append("Search")
     if provider.supports_links:
         workflows.append("Links")
-    if provider.supports_galleries:
-        workflows.append("Galleries")
     if provider.supports_forums:
         workflows.append("Forums")
     supports = QTableWidgetItem()
@@ -570,7 +572,8 @@ class Window(QMainWindow):
         self.heading = QLabel()
         self.select = button("Select all", self.select_all)
         self.download = button("Download", self.start_download)
-        history = row(self.history, self.load_history, self.heading, self.select, self.download)
+        self.send_pins = button("Send pins to Links", lambda: self.send_to_links(self.selected_pins()))
+        history = row(self.history, self.load_history, self.heading, self.select, self.send_pins, self.download)
         self.only_links = QCheckBox("Only links")
         self.only_links.toggled.connect(self.filter_images)
         history.insertWidget(3, self.only_links)
@@ -599,11 +602,6 @@ class Window(QMainWindow):
         self.links.check_requested.connect(self.start_check_links)
         self.links.download_requested.connect(self.start_download_links)
         self.links.stop.clicked.connect(self.stop_job)
-        self.galleries = GalleriesTab()
-        self.tabs.addTab(self.galleries, "Galleries")
-        self.galleries.scan_requested.connect(self.start_scan_galleries)
-        self.galleries.stop.clicked.connect(self.stop_job)
-        self.galleries.send_requested.connect(self.send_to_links)
         self.forums = ForumsTab()
         self.tabs.addTab(self.forums, "Forums")
         self.forums.search.clicked.connect(self.start_search_forums)
@@ -644,7 +642,6 @@ class Window(QMainWindow):
         self.extra_workers = []
         self.process.started.connect(lambda: self.stop.setEnabled(self.action in ("visit", "download")))
         self.process.started.connect(lambda: self.forums.stop.setEnabled(self.action == "search_forums"))
-        self.process.started.connect(lambda: self.galleries.stop.setEnabled(self.action == "scan_galleries"))
         self.process.started.connect(lambda: self.links.stop.setEnabled(
             self.action in ("scan_links", "check_links", "download_links")))
         self.connect_worker(self.process)
@@ -799,7 +796,7 @@ class Window(QMainWindow):
 
     def show_tab_history(self):
         tab = self.tabs.currentWidget()
-        capability = {self.links: "Links", self.galleries: "Galleries", self.forums: "Forums"}.get(tab, "Search")
+        capability = {self.links: "Links", self.forums: "Forums"}.get(tab, "Search")
         if capability != self.capability:
             self.capability = capability
             self.history_filter.clear()
@@ -841,16 +838,14 @@ class Window(QMainWindow):
             age.setText(time_ago(age.toolTip()))
 
     def save_scan(self, kind, results):
-        gallery = kind == "galleries"
-        tab = self.galleries if gallery else self.links
-        capability = "Galleries" if gallery else "Links"
-        operation = {"galleries": "Find", "scanned": "Scan", "scan_links_batch": "Partial", "checked": "Check"}[kind]
+        tab = self.links
+        operation = {"scanned": "Scan", "scan_links_batch": "Partial", "checked": "Check"}[kind]
         cursor = self.db.execute("""
             INSERT INTO scans(capability, operation, query, inputs, urls, supported)
-            VALUES(?,?,?,?,?,?)""", (capability, operation, "" if gallery else tab.query.text().strip(),
+            VALUES(?,?,?,?,?,?)""", ("Links", operation, tab.query.text().strip(),
                                      json.dumps(tab.inputs), json.dumps(tab.urls),
                                      json.dumps(results) if kind == "checked" else None))
-        self.trim_scans(capability, self.history_limit.value())
+        self.trim_scans("Links", self.history_limit.value())
         return cursor.lastrowid
 
     def record_scan_progress(self, kind):
@@ -869,18 +864,15 @@ class Window(QMainWindow):
             self.forums.show_results(json.loads(scan["urls"]))
             self.status.setText(self.forums.summary.text())
             return
-        tab = self.galleries if scan["capability"] == "Galleries" else self.links
+        tab = self.links
         tab.input.setPlainText("\n".join(json.loads(scan["inputs"])))
         urls = json.loads(scan["urls"])
-        if tab is self.galleries:
-            tab.show_results(urls)
+        tab.query.setText(scan["query"])
+        if scan["operation"] == "Check":
+            tab.urls = urls
+            tab.show_checked(json.loads(scan["supported"]))
         else:
-            tab.query.setText(scan["query"])
-            if scan["operation"] == "Check":
-                tab.urls = urls
-                tab.show_checked(json.loads(scan["supported"]))
-            else:
-                tab.show_scanned(urls)
+            tab.show_scanned(urls)
         self.status.setText(tab.summary.text())
 
     def delete_scan(self, key):
@@ -981,7 +973,7 @@ class Window(QMainWindow):
     def set_history_limit(self, limit):
         self.settings.setValue("history_limit", limit)
         self.trim_history(limit)
-        for capability in ("Links", "Galleries", "Forums"):
+        for capability in ("Links", "Forums"):
             self.trim_scans(capability, limit)
 
     def trim_history(self, limit):
@@ -1112,8 +1104,8 @@ class Window(QMainWindow):
                 form.addRow("Forums results per page", sizes)
             for key, (label, minimum, _) in PROVIDER_FIELDS.items():
                 if key == "index_interval" and name == IMAGEFAP:
-                    label = "Minimum time between gallery search pages"
-                elif key == "index_interval" and PROVIDERS[name].supports_forums:
+                    label = "Minimum time between Forums search pages"
+                elif key == "index_interval" and name in LINK_SCANNERS:
                     label = "Minimum time between thread pages"
                 field = QSpinBox()
                 field.setRange(minimum, 3600000)
@@ -1392,11 +1384,12 @@ class Window(QMainWindow):
         available = sum(not item.isHidden() and bool(item.flags() & Qt.ItemIsSelectable)
                         for item in map(self.grid.item, range(count)))
         self.select.setEnabled(bool(available) and not self.busy)
+        self.send_pins.setVisible(bool(self.selected_pins()))
+        self.send_pins.setEnabled(not self.busy)
         self.all_selected = selected == available and available > 0
         self.select.setText("Clear selection" if self.all_selected else "Select all")
         folder = self.path.text()
         self.links.controls(self.busy, bool(folder))
-        self.galleries.controls(self.busy)
         ready = (self.profiles.profile / "Local State").is_file()
         self.download.setEnabled(bool(selected and folder and not self.busy and ready))
         self.download.setText(f"Download ({selected})" if selected else "Download")
@@ -1408,6 +1401,15 @@ class Window(QMainWindow):
             self.grid.clearSelection()
         else:
             self.grid.selectAll()
+
+    def selected_pins(self):
+        pins = {}
+        for item in self.grid.selectedItems():
+            source = item.data(Qt.UserRole + 1)
+            url = QUrl(source)
+            if url.path().startswith("/pin/") and image_domain(url.host()).startswith("pinterest."):
+                pins[source] = None
+        return list(pins)
 
     def open_source(self, item):
         QDesktopServices.openUrl(QUrl(item.data(Qt.UserRole + 1)))
@@ -1492,6 +1494,7 @@ class Window(QMainWindow):
                      f"{self.remaining}/{threads} workers · limit {per_host} per host")
             self.link_activity.clear()
             for process, links in zip([self.process, *self.extra_workers], batches, strict=True):
+                process.worker_number = self.link_activity.count() + 1
                 process.last_activity = self.link_started
                 process.detail = "Starting gallery-dl"
                 self.link_activity.addItem("")
@@ -1515,13 +1518,14 @@ class Window(QMainWindow):
         self.stopping = True
         self.stop.setEnabled(False)
         self.links.stop.setEnabled(False)
-        self.galleries.stop.setEnabled(False)
         self.forums.stop.setEnabled(False)
         for process in [self.process, *self.extra_workers]:
             process.kill()
 
     def missing_link_providers(self):
         hosts = {QUrl(url).host().removeprefix("www.") for url in self.links.inputs}
+        if any(image_domain(host).startswith("pinterest.") for host in hosts):
+            hosts.add("pinterest.com")
         return [site for site, (name, _) in self.catalog.items()
                 if PROVIDERS[name].supports_links and site.removeprefix("www.") in hosts
                 and (site not in self.added_sites or self.added_sites[site].host.checkState() != Qt.Checked)]
@@ -1560,11 +1564,6 @@ class Window(QMainWindow):
         self.status.setText(f"Searching {', '.join(providers)}…")
         self.start(action="search_forums", providers=providers, query=self.forums.keyword(),
                    profile=str(self.profiles.profile))
-
-    def start_scan_galleries(self, links):
-        self.done = ""
-        self.status.setText(f"Finding galleries on {len(links)} URLs…")
-        self.start(action="scan_galleries", links=links)
 
     def send_to_links(self, urls):
         existing = set(self.links.inputs)
@@ -1646,8 +1645,9 @@ class Window(QMainWindow):
     def link_activity_event(self, process, kind, data):
         process.last_activity = monotonic()
         if kind == "link_start":
+            process.saved = process.skipped = 0
             process.detail = f"Extracting {data[0]}"
-            self.log(process.detail)
+            self.log(f"Worker {process.worker_number} · {process.detail}")
         elif kind == "file_start":
             process.filename = Path(data[0]).name
             process.detail = f"Downloading {process.filename}"
@@ -1659,9 +1659,11 @@ class Window(QMainWindow):
             process.detail = f"{size} · {speed / 1024:,.0f} KiB/s · {process.filename}"
         elif kind == "file_saved":
             self.files_saved += 1
+            process.saved += 1
             process.detail = f"Saved {Path(data[0]).name}"
         elif kind == "file_skipped":
             self.files_skipped += 1
+            process.skipped += 1
             process.detail = f"Skipped {Path(data[0]).name}"
 
     def events(self, process):
@@ -1682,10 +1684,6 @@ class Window(QMainWindow):
             elif kind == "forums":
                 self.forums.append_results(data[0])
                 self.done = self.forums.summary.text()
-            elif kind == "galleries":
-                self.galleries.show_results(data[0])
-                self.save_scan(kind, data[0])
-                self.done = self.galleries.summary.text()
             elif kind == "scan_links_batch":
                 self.links.append_scanned(data[0])
                 self.record_scan_progress(kind)
@@ -1699,11 +1697,12 @@ class Window(QMainWindow):
                 self.link_activity_event(process, kind, data)
             elif kind == "link_complete":
                 number, url, status = data
-                process.detail = f"{'Failed' if status else 'Finished'} {url}"
+                process.detail = (f"gallery-dl item {number} · {process.saved} saved · {process.skipped} skipped"
+                                  f" · exit code {status} · {url}")
+                self.log(f"Worker {process.worker_number} · {process.detail}")
                 self.link_count += 1
                 if status:
                     self.link_failures += 1
-                    self.log(f"gallery-dl failed ({status}) at batch item {number}  {url}")
                 self.progress.setValue(self.link_count)
                 self.done = (f"Processed {self.link_count} of {self.total} links · Failed {self.link_failures}"
                              f" · {self.files_saved} files saved · {self.files_skipped} skipped")
@@ -1782,6 +1781,9 @@ class Window(QMainWindow):
 
     def stderr(self, process):
         text = process.decoder.decode(bytes(process.readAllStandardError()))
+        if self.action == "download_links":
+            self.output.appendPlainText(f"Worker {process.worker_number} · {text.rstrip()}")
+            return
         if self.action == "visit":
             self.visit_stderr += text
         self.output.moveCursor(QTextCursor.End)
@@ -1823,7 +1825,6 @@ class Window(QMainWindow):
         self.progress_text.hide()
         self.stop.setEnabled(False)
         self.links.stop.setEnabled(False)
-        self.galleries.stop.setEnabled(False)
         self.forums.stop.setEnabled(False)
         if self.action == "visit":
             self.trim_history(self.history_limit.value())

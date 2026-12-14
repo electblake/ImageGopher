@@ -35,7 +35,6 @@ def flickr_results(page, url, seen, timeout):
 
 class Flickr(Provider):
     supports_links = True
-    supports_galleries = True
 
     source_referer = True
     open = staticmethod(flickr_results)

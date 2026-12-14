@@ -9,6 +9,7 @@ YANDEX = "Yandex Images"
 VIPER = "Viper"
 FAMOUSBOARD = "FamousBoard"
 IMAGEFAP = "ImageFap"
+PINTEREST = "Pinterest"
 WEB = "Web page"
 ENABLED = "Enabled providers"
 SITES = {
@@ -21,6 +22,7 @@ SITES = {
     VIPER: "https://viper.to/",
     FAMOUSBOARD: "https://www.famousboard.com/",
     IMAGEFAP: "https://www.imagefap.com/",
+    PINTEREST: "https://pinterest.com/",
 }
 AUTOMATIC = frozenset(SITES) - {VIPER, FAMOUSBOARD, IMAGEFAP}
 
@@ -36,6 +38,7 @@ def target(provider, query):
         BING: ("https://www.bing.com/images/search", {"q": query}),
         YANDEX: ("https://yandex.com/images/search", {"text": query}),
         FLICKR: ("https://www.flickr.com/search/", {"text": query}),
+        PINTEREST: (SITES[PINTEREST] + "search/pins/", {"q": query, "rs": "content_type_filter", "filter_location": 1}),
         DUCK: ("https://duckduckgo.com/", {"ia": "images", "origin": "funnel_home_website",
                                        "t": "h_", "q": query, "iax": "images"}),
     }[provider]

@@ -9,7 +9,6 @@ class VBulletin:
     supports_forums = True
     supports_search = False
     supports_links = True
-    supports_galleries = True
     thread = re.compile(r"(/threads/\d+(?:-[^/]*)?)(?:/page\d+)?/?")
 
     def __init__(self, site, *, visible):

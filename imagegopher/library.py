@@ -39,4 +39,11 @@ def library(root: Path):
             PRAGMA user_version = 1;
             COMMIT;
         """)
+    if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+        db.executescript("""
+            BEGIN;
+            UPDATE scans SET capability='Links', operation='Scan' WHERE capability='Galleries';
+            PRAGMA user_version = 2;
+            COMMIT;
+        """)
     return db

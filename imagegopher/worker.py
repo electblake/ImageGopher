@@ -225,23 +225,39 @@ def download(profile, db, search, ids, folder, folder_format, providers, threads
 
 
 def scan_links(profile, links, providers):
-    from .backend.gallery_dl import check_links, supports_url
+    from .backend.gallery_dl import extractor, gallery_links, is_gallery_list
 
     # Provider discovery takes precedence over gallery-dl's thread extractors.
     scanners = [(name, scanner) for name, scanner in LINK_SCANNERS.items() if name in providers]
-    seen = set()
+    seen = {}
     supported = []
-    direct = []
+    pending = []
 
-    def publish(matches):
-        if matches:
-            supported.extend(matches)
-            emit("scan_links_batch", matches)
+    def publish():
+        if pending:
+            supported.extend(pending)
+            emit("scan_links_batch", pending.copy())
+            pending.clear()
+
+    def resolve(url):
+        if url in seen:
+            return seen[url]
+        source = extractor.find(url)
+        seen[url] = source is not None
+        if source is None:
+            return False
+        if is_gallery_list(source):
+            publish()
+            log(f"Finding galleries on {url}")
+            collect(gallery_links(source))
+        else:
+            pending.append(url)
+        return True
 
     def collect(links):
-        new = [url for url in dict.fromkeys(links) if url not in seen]
-        seen.update(new)
-        publish(check_links(new))
+        for url in links:
+            resolve(url)
+        publish()
 
     def log(message):
         emit("log", message)
@@ -254,18 +270,14 @@ def scan_links(profile, links, providers):
                 if target_url := scanner.scan_target(url):
                     break
             else:
-                if supports_url(url):
-                    if url not in seen:
-                        seen.add(url)
-                        direct.append(url)
+                if resolve(url):
                     continue
                 scanner = None
                 target_url = url
             if target_url in scanned:
                 continue
             scanned.add(target_url)
-            publish(direct)
-            direct = []
+            publish()
             emit("log", f"Scanning {target_url}")
             if page is None:
                 context = stack.enter_context(browser.browser_context(profile, headless=True))
@@ -278,7 +290,7 @@ def scan_links(profile, links, providers):
                 for address, discovered in scanner.pages(page, target_url, log, settings["index_interval"]):
                     collect(discovered)
                     log(f"Found {len(discovered)} post links on {address} · {len(supported)} supported so far")
-        publish(direct)
+        publish()
     log(f"Checked {len(seen)} unique links with gallery-dl")
     return supported
 
@@ -303,15 +315,6 @@ def main():
     action = job.pop("action")
     if action in ("download", "download_links"):
         job["names"] = NameOptions(**job["names"])
-    if action == "scan_galleries":
-        from .backend.gallery_dl import extract_gallery_links
-
-        galleries = {}
-        for url in job["links"]:
-            emit("log", f"Finding galleries on {url}")
-            galleries.update(dict.fromkeys(extract_gallery_links(url)))
-        emit("galleries", list(galleries))
-        return
     if action in ("scan_links", "check_links"):
         links = [url for url in job["links"] if url.startswith(("https://", "http://"))]
         if action == "scan_links":

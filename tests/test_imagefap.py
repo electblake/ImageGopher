@@ -10,10 +10,10 @@ from PySide6.QtWidgets import QApplication, QComboBox
 
 from imagegopher.app import Window
 from imagegopher.backend import browser
-from imagegopher.backend.gallery_dl import check_links, extract_gallery_links
+from imagegopher.backend.gallery_dl import check_links
 from imagegopher.provider import IMAGEFAP, SITES, VIPER
 from imagegopher.provider.registry import PROVIDERS
-from imagegopher.worker import search_forums
+from imagegopher.worker import scan_links, search_forums
 
 
 class ImageFapTests(unittest.TestCase):
@@ -105,5 +105,5 @@ class ImageFapTests(unittest.TestCase):
     def test_gallery_dl_queues_galleries_from_an_organizer(self):
         with patch("gallery_dl.extractor.imagefap.ImagefapFolderExtractor.galleries",
                    return_value=[("123", "Gallery", "Folder")]):
-            self.assertEqual(extract_gallery_links(SITES[IMAGEFAP] + "organizer/456"),
+            self.assertEqual(scan_links(Path(), [SITES[IMAGEFAP] + "organizer/456"], {}),
                              [SITES[IMAGEFAP] + "gallery/123"])

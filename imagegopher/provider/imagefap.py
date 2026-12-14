@@ -8,7 +8,6 @@ class ImageFap:
     supports_search = False
     supports_forums = True
     supports_links = True
-    supports_galleries = True
     visible = False
     page_sizes = (10, 25, 50, 100, 150)
 
