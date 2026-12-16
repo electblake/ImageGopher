@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed Scrolller searches in **Forums** so they show **Bring Chrome to foreground** when human verification is required and resume automatically afterward.
 - Fixed Startpage Images searches stalling at rate limits. Searches now pause for the cooldown Startpage specifies and resume automatically without duplicating results.
 
 ## [0.7.1] - 2026-12-14

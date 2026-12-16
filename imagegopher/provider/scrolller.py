@@ -1,5 +1,6 @@
 from urllib.parse import quote
 
+from ..backend import browser
 from . import SCROLLLER, SITES, format_query
 
 
@@ -13,7 +14,18 @@ class Scrolller:
         term = quote(format_query(query, settings), safe="")
         page.goto(SITES[SCROLLLER] + "search/collections/" + term, wait_until="domcontentloaded")
         cards = page.locator('a[href^="/r/"]')
-        cards.or_(page.get_by_text("No results found.", exact=True)).first.wait_for(state="attached")
+        results = cards.or_(page.get_by_text("No results found.", exact=True)).first
+        challenge = page.locator(
+            '#challenge-running, #challenge-stage, #challenge-form, '
+            ':text("Verifying you are human"), :text("Verify you are human")'
+        ).first
+        results.or_(challenge).first.wait_for(state="attached")
+        if challenge.count() and not results.count():
+            emit("scrolller_verification", browser.browser_pid(page))
+            challenge.wait_for(state="detached", timeout=0)
+            browser.minimize_window(page.context, page)
+            emit("scrolller_verified")
+        results.wait_for(state="attached")
         offset = 0
         while True:
             entries = cards.evaluate_all("""links => links.map(a =>

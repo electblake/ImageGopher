@@ -59,6 +59,36 @@ class ForumGalleryTests(unittest.TestCase):
         })
         self.check_links(batches, [("https://www.listal.com/actor/pictures", "Actor")])
 
+    def test_scrolller_verification_resumes_collection_search(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        context = self.enterContext(browser_context(root, headless=True))
+        page = context.pages[0]
+        page.set_default_timeout(5000)
+        context.route("**/*", lambda route: route.fulfill(
+            content_type="text/html",
+            body="<h2>Verifying you are human. This may take a few seconds.</h2>"))
+        events = []
+
+        def emit(*event):
+            events.append(event)
+            if event[0] == "scrolller_verification":
+                page.evaluate("""() => {
+                    document.body.innerHTML = '<div id="challenge-stage">Verify you are human</div>';
+                    setTimeout(() => {
+                        document.body.innerHTML = '<a href="/r/art"><div class="x_name">Art</div></a>';
+                    }, 100);
+                }""")
+            if event[0] == "scrolller_verified":
+                self.assertEqual(page.locator("#challenge-stage").count(), 0)
+
+        with patch("imagegopher.backend.browser.minimize_window") as minimize:
+            batches = list(PROVIDERS[SCROLLLER].forum_pages(page, "art", self.settings, emit))
+            minimize.assert_called_once_with(context, page)
+        self.assertEqual(events[0][0], "scrolller_verification")
+        self.assertGreater(events[0][1], 0)
+        self.assertEqual(events[1:], [("scrolller_verified",)])
+        self.assertEqual(batches, [[["https://scrolller.com/r/art", "Art"]]])
+
     def test_scrolller_load_more_only_emits_new_collections(self):
         batches = self.pages(SCROLLLER, {
             "https://scrolller.com/search/collections/A%20%26%20B": """

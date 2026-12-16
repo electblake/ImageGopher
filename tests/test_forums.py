@@ -162,6 +162,22 @@ class ForumTests(unittest.TestCase):
         window.remove_site("www.famousboard.com")
         self.assertFalse(tab.search.isEnabled())
 
+    def test_scrolller_prompt(self):
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        process = Mock()
+        process.canReadLine.side_effect = [True, False, True, False]
+        process.readLine.side_effect = [b'["scrolller_verification", 456]', b'["scrolller_verified"]']
+        with patch("imagegopher.app.foreground_chrome") as foreground:
+            window.events(process)
+            foreground.assert_not_called()
+            self.assertTrue(window.verification.isVisible())
+            self.assertIn("Scrolller", window.verification.instruction.text())
+            window.verification.show_chrome.click()
+            foreground.assert_called_once_with(456)
+        window.events(process)
+        self.assertFalse(window.verification.isVisible())
+
     def test_famousboard_prompt(self):
         window = Window(no_profile=True)
         self.addCleanup(window.close)

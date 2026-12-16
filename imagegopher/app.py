@@ -35,7 +35,8 @@ from .backend.yt_dlp import video_providers
 from .library import ROOT, library
 from .links import ForumsTab, LinksTab
 from .outputs import LinkQueue, NameOptions, image_domain, link_directories
-from .provider import AUTOMATIC, DIRECT_MP4, ENABLED, FAMOUSBOARD, FORUM_ONLY, IMAGEFAP, KAGI, SITES, UNQUOTED, WEB
+from .provider import (AUTOMATIC, DIRECT_MP4, ENABLED, FAMOUSBOARD, FORUM_ONLY, IMAGEFAP, KAGI,
+                       SCROLLLER, SITES, UNQUOTED, WEB)
 from .provider.registry import LINK_SCANNERS, PROVIDERS
 from .updates import UpdateDialog
 
@@ -1792,15 +1793,16 @@ class Window(QMainWindow):
                     process.warnings += 1
                 for line in message.splitlines():
                     logger.log(level, "%s [%s] %s", process.log_context, source, line)
-            elif kind in ("google_verification", "yandex_verification", "forum_verification"):
+            elif kind in ("google_verification", "yandex_verification", "forum_verification", "scrolller_verification"):
                 provider, instruction = {
                     "google_verification": ("Google Images", "Complete Google's prompt in Chrome."),
                     "yandex_verification": ("Yandex Images", "Complete Yandex's prompt in Chrome."),
                     "forum_verification": (FAMOUSBOARD, "Complete the CAPTCHA in Chrome, then click Search Now."),
+                    "scrolller_verification": (SCROLLLER, "Complete Scrolller's human verification in Chrome."),
                 }[kind]
                 self.log(f"{provider} needs verification in Chrome.")
                 self.verification.show_for(data[0], provider, instruction)
-            elif kind in ("google_verified", "yandex_verified", "forum_submitted"):
+            elif kind in ("google_verified", "yandex_verified", "forum_submitted", "scrolller_verified"):
                 self.verification.close()
             elif kind == "forums":
                 self.forums.append_results(data[0])
