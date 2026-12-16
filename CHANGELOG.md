@@ -7,8 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-16
+
 ### Added
 
+- Added DeviantArt to **Manage Providers** with image search, gallery downloads, and provider settings.
+- Added request counts, server messages, and live cooldown countdowns to worker rows in **Activity**.
 - Added a **Limit** setting to **Search** that defaults to 1,500 unique results across all sites. ImageGopher remembers the setting between sessions.
 - Added **Go to Bottom** to **Activity** to resume following new log entries after scrolling up.
 - Added Tumblr image searches to **Search**, multi-image photosets to **Forums**, and Tumblr blog and post detection to **Links**.
@@ -18,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Paused automatic downloads for unlisted gallery sites so you can review the links first. Direct media links still download automatically.
+- Updated DeviantArt API requests to follow server cooldowns and increase the delay after repeated rate limits.
+- Applied **Forums** title exclusions as you type, including partial word matches.
 - Moved the **Image hosts** label above the checkboxes in **Links**. Host checkboxes now wrap to fit the window in both **Links** and **Forums**.
 
 ### Removed
@@ -26,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed **Links** downloads bypassing disabled providers and ignoring provider timeouts and download intervals.
+- Fixed Pictoa forum searches getting stuck at the age prompt.
 - Fixed Scrolller searches in **Forums** so they show **Bring Chrome to foreground** when human verification is required and resume automatically afterward.
 - Fixed Startpage Images searches stalling at rate limits. Searches now pause for the cooldown Startpage specifies and resume automatically without duplicating results.
 
