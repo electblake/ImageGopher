@@ -1,11 +1,13 @@
 import sys
 from contextlib import redirect_stdout
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from functools import cache
 from hashlib import sha256
+from math import ceil
 from pathlib import Path
 from re import Pattern
-from time import monotonic
+from time import monotonic, time
 from urllib.parse import urlsplit
 
 from filelock import FileLock
@@ -110,6 +112,8 @@ def search_extractor(url, timeout):
     with config.apply([(("extractor",), "timeout", timeout / 1000)]):
         source = extractor.find(url)
         source.initialize()
+        if source.category == "deviantart":
+            DeviantartCooldown().attach(source)
     return source
 
 
@@ -143,6 +147,41 @@ class GalleryProgress:
         self.emit("file_skipped", path)
 
 
+class DeviantartCooldown:
+    """Pace gallery-dl's existing OAuth loop according to DeviantArt's rate limits."""
+
+    def __init__(self):
+        self.backoff = 0
+
+    def attach(self, source):
+        request = source.request
+
+        def paced_request(url, *args, **kwargs):
+            response = request(url, *args, **kwargs)
+            if url.startswith("https://www.deviantart.com/api/v1/oauth2/"):
+                self.update(source.api, response)
+            return response
+
+        source.request = paced_request
+
+    def update(self, api, response):
+        if response.status_code == 429:
+            if not self.backoff:
+                self.pacing = api.delay
+            # https://deviantart.readme.io/docs/errors#rate-limits
+            self.backoff = min(900, max(1, self.backoff * 2))
+            seconds = self.backoff
+            if "Retry-After" in response.headers:
+                retry = response.headers["Retry-After"]
+                seconds = int(retry) if retry.isdigit() else ceil(parsedate_to_datetime(retry).timestamp() - time())
+            seconds = max(1, seconds, self.pacing)
+            # gallery-dl 1.32.22 increments values below 30 before logging and sleeping.
+            api.delay = seconds - 1 if seconds <= 30 else seconds
+        elif self.backoff and 200 <= response.status_code < 400:
+            self.backoff = 0
+            api.delay = max(self.pacing, api.delay_min)
+
+
 class ConcurrentDownloadJob(job.DownloadJob):
     """Serialize gallery-dl's existence check, .part write and rename for matching filenames."""
 
@@ -152,6 +191,30 @@ class ConcurrentDownloadJob(job.DownloadJob):
             self.lock_dir = parent.lock_dir
             self.names = parent.names
             self.out = parent.out
+
+    def run(self):
+        # Extraction can make many API calls before the first file callback.
+        source = self.extractor
+        if source.category == "deviantart":
+            DeviantartCooldown().attach(source)
+        request = source.request
+        sleep = source.sleep
+        emit = self.out.emit
+
+        def report_request(url, *args, **kwargs):
+            emit("extract_request", urlsplit(url).hostname)
+            response = request(url, *args, **kwargs)
+            emit("extract_response")
+            return response
+
+        def report_sleep(seconds, reason):
+            emit("extract_sleep", reason, monotonic() + seconds)
+            sleep(seconds, reason)
+            emit("extract_resume")
+
+        source.request = report_request
+        source.sleep = report_sleep
+        return super().run()
 
     def initialize(self, kwdict=None):
         super().initialize(kwdict)
@@ -173,7 +236,7 @@ class ConcurrentDownloadJob(job.DownloadJob):
             super().handle_url(url, kwdict)
 
 
-def download_batch(links, directories, lock_dir, emit, resolve_conflicts, names):
+def download_batch(links, directories, lock_dir, emit, resolve_conflicts, names, providers):
     """Process links as assigned, with gallery-dl's aggregate exit status."""
     created = set()
     lock_dir.mkdir(parents=True, exist_ok=True)
@@ -187,12 +250,19 @@ def download_batch(links, directories, lock_dir, emit, resolve_conflicts, names)
     for number, url in enumerate(links, 1):
         started = monotonic()
         emit("link_start", number, url)
-        directory = directories[urlsplit(url).hostname]
+        host = urlsplit(url).hostname
+        directory = directories[host]
         if directory not in created:
             Path(directory).mkdir(parents=True, exist_ok=True)
             created.add(directory)
             emit("directory", directory)
-        with config.apply([(("extractor",), "base-directory", str(directory))]), redirect_stdout(sys.stderr):
+        options = [(("extractor",), "base-directory", str(directory))]
+        if host in providers:
+            settings = providers[host]
+            options.append((("extractor",), "timeout", settings["timeout"] / 1000))
+            if settings["download_interval"]:
+                options.append((("extractor",), "sleep", settings["download_interval"] / 1000))
+        with config.apply(options), redirect_stdout(sys.stderr):
             download = ConcurrentDownloadJob(url)
             download.lock_dir = lock_dir
             download.names = names

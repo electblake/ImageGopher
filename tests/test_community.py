@@ -8,12 +8,29 @@ from PySide6.QtGui import QImage
 
 from imagegopher.backend.browser import browser_context
 from imagegopher.backend.gallery_dl import is_gallery_list, supports_url
-from imagegopher.provider import EROME, IMGUR, PORNGIFPIC, REDGIFS, SITES, target
+from imagegopher.provider import DEVIANTART, EROME, IMGUR, PORNGIFPIC, REDGIFS, SITES, target
 from imagegopher.provider.registry import PROVIDERS
 
 
 class CommunityTests(unittest.TestCase):
     settings = dict(timeout=5000, quote_queries=False, index_interval=50)
+
+    def test_deviantart_search_indexes_art_and_uses_thumbnail(self):
+        site = "www.deviantart.com"
+        _, url = target(DEVIANTART, "red & blue", {site: self.settings})
+        self.assertEqual(url, "https://www.deviantart.com/search?q=red+%26+blue")
+        source = SITES[DEVIANTART] + "artist/art/Colors-123"
+        media = "https://example.org/colors.jpg"
+        item = dict(url=source, title="Colors", author=dict(username="artist"),
+                    is_deleted=False, published_time="1234567890",
+                    content=dict(src=media, width=900, height=600),
+                    thumbs=[dict(width=100, src="small"), dict(width=300, src="preview")])
+        page = Mock()
+        with patch("gallery_dl.extractor.deviantart.DeviantartSearchExtractor.deviations", return_value=[item]), \
+             patch("imagegopher.provider.deviantart.request_bytes", return_value=b"thumb") as preview:
+            rows = list(PROVIDERS[DEVIANTART].open(page, url, set(), 5000))
+        self.assertEqual(rows, [((media, source, "Colors", 900, 600), b"thumb")])
+        preview.assert_called_once_with(page, "preview", 5000)
 
     def test_porngifpic_uses_native_search_and_links_to_pins(self):
         site = "www.porngifpic.com"

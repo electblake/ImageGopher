@@ -1,11 +1,41 @@
 import unittest
+from unittest.mock import Mock, call, patch
 
 from gallery_dl import extractor
 
-from imagegopher.backend.gallery_dl import check_links, list_extractors, supports_url
+from imagegopher.backend.gallery_dl import (
+    ConcurrentDownloadJob, GalleryProgress, check_links, list_extractors, supports_url,
+)
 
 
 class GalleryDLTests(unittest.TestCase):
+    def test_deviantart_api_cooldown_and_activity(self):
+        download = ConcurrentDownloadJob("https://www.deviantart.com/example/gallery")
+        source = download.extractor
+        events = []
+        download.out = GalleryProgress(lambda *event: events.append(event))
+        responses = [
+            Mock(status_code=429, headers=headers, **{"json.return_value": {}})
+            for headers in ({}, {}, {}, {"Retry-After": "30"}, {"Retry-After": "75"},
+                            {"Retry-After": "Thu, 01 Jan 1970 00:01:50 GMT"})
+        ]
+        responses.append(Mock(status_code=200, **{"json.return_value": {"user": {}}}))
+        source.request = Mock(side_effect=responses)
+        source.sleep = sleep = Mock()
+        source.items = lambda: iter(source.api.user_profile("example")["user"])
+        with (patch("gallery_dl.extractor.deviantart.DeviantartOAuthAPI.authenticate"),
+              patch("imagegopher.backend.gallery_dl.time", return_value=100),
+              patch("imagegopher.backend.gallery_dl.monotonic", return_value=500)):
+            self.assertEqual(download.run(), 0)
+        delays = [1, 2, 4, 30, 75, 10]
+        self.assertEqual(sleep.call_args_list, [call(delay, "api") for delay in delays])
+        self.assertEqual(source.api.delay, 2)
+        expected = [("extract_request", "www.deviantart.com"), ("extract_response",)]
+        for delay in delays:
+            expected.extend([("extract_sleep", "api", 500 + delay), ("extract_resume",),
+                             ("extract_request", "www.deviantart.com"), ("extract_response",)])
+        self.assertEqual(events, expected)
+
     def test_catalog_contains_every_extractor_and_its_instances(self):
         catalog = list_extractors()
         self.assertIs(catalog, list_extractors())

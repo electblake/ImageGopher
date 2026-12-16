@@ -170,6 +170,7 @@ class ProviderTests(unittest.TestCase):
                 "www.redgifs.com": "Search, Links, Forums, Video",
                 "www.erome.com": "Search, Links, Forums, Video",
                 "imgur.com": "Search, Links, Forums, Video",
+                "www.deviantart.com": "Search, Links",
                 "www.porngifpic.com": "Search, Links",
                 "www.tumblr.com": "Search, Links, Forums, Video",
                 "www.bellazon.com": "Links, Forums",
@@ -205,6 +206,32 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(window.missing_link_providers(), ["www.tumblr.com"])
         window.links.input.setPlainText("https://tumblr.com.example.org/post/123")
         self.assertEqual(window.missing_link_providers(), [])
+
+    def test_deviantart_discovered_in_results_respects_selection_and_settings(self):
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        site = "www.deviantart.com"
+        url = "https://www.deviantart.com/example/gallery"
+        window.path.setText(str(self.root))
+        window.links.input.setPlainText("https://example.org/thread")
+        window.links.show_scanned([url])
+        with patch.object(window, "process") as process:
+            window.links.download.click()
+            process.start.assert_not_called()
+            self.assertIn(site, window.links.provider_message.text())
+            window.links.enable_providers.click()
+            self.assertIn(site, window.selected_hosts())
+            window.settings.setValue(f"providers/{site}/timeout", 14500)
+            window.settings.setValue(f"providers/{site}/download_interval", 750)
+            window.added_sites[site].host.setCheckState(Qt.Unchecked)
+            window.links.download.click()
+            process.start.assert_not_called()
+            window.added_sites[site].host.setCheckState(Qt.Checked)
+            window.links.download.click()
+            job = json.loads(process.write.call_args_list[0].args[0])
+            self.assertEqual(job["providers"][site]["timeout"], 14500)
+            self.assertEqual(job["providers"][site]["download_interval"], 750)
+            window.worker_finished(0)
 
     def test_link_warning_combines_new_and_disabled_providers(self):
         window = Window(no_profile=True)

@@ -17,6 +17,7 @@ PINTEREST = "Pinterest"
 REDGIFS = "RedGIFs"
 EROME = "EroMe"
 IMGUR = "Imgur"
+DEVIANTART = "DeviantArt"
 SCROLLLER = "Scrolller"
 REDDIT = "Reddit"
 BELLAZON = "Bellazon"
@@ -44,6 +45,7 @@ SITES = {
     REDGIFS: "https://www.redgifs.com/",
     EROME: "https://www.erome.com/",
     IMGUR: "https://imgur.com/",
+    DEVIANTART: "https://www.deviantart.com/",
     SCROLLLER: "https://scrolller.com/",
     REDDIT: "https://www.reddit.com/",
     BELLAZON: "https://www.bellazon.com/main/",
@@ -85,6 +87,7 @@ def target(provider, query, providers):
         FLICKR: ("https://www.flickr.com/search/", {"text": query}),
         EROME: (SITES[EROME] + "search", {"q": query}),
         IMGUR: (SITES[IMGUR] + "search", {"q": query}),
+        DEVIANTART: (SITES[DEVIANTART] + "search", {"q": query}),
         DUCK: ("https://duckduckgo.com/", {"ia": "images", "origin": "funnel_home_website",
                                        "t": "h_", "q": query, "iax": "images"}),
     }[provider]

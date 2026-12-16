@@ -163,6 +163,37 @@ class ActivityTests(unittest.TestCase):
         self.assertIn("1 pending", w.status.text())
         self.assertEqual(w.grid.selectedItems(), [w.grid.item(0)])
 
+    def test_rate_limit_countdown_and_request_activity(self):
+        w = self.window
+        w.path.setText(str(w.root))
+        url = "https://www.deviantart.com/example/gallery"
+        w.links.input.setPlainText(url)
+        w.enable_link_providers()
+        clock = self.enterContext(patch("imagegopher.app.monotonic", return_value=100))
+        w.start_download_links([url])
+        self.event("link_start", 1, url)
+        self.event("extract_request", "www.deviantart.com")
+        self.event("extract_response")
+        self.event("extract_request", "www.deviantart.com")
+        self.event("extract_response")
+        self.event("diagnostic", logging.WARNING, "deviantart", "API responded with 429 Too Many Requests")
+        self.event("extract_sleep", "api", 130)
+        clock.return_value = 112
+        w.refresh_link_progress()
+        row = w.link_activity.item(0)
+        self.assertIn("API pause - 18s left", row.text())
+        self.assertIn("429 Too Many Requests", row.text())
+        self.assertIn("Request #2", row.text())
+        self.assertIn(url, row.toolTip())
+        self.assertEqual(w.progress.value(), 0)
+        clock.return_value = 130
+        self.event("extract_resume")
+        self.event("extract_request", "www.deviantart.com")
+        w.refresh_link_progress()
+        self.assertIn("Request #3 to www.deviantart.com", row.text())
+        self.assertNotIn("pause", row.text())
+        w.worker_finished(0)
+
     def test_gallery_file_progress_updates_before_a_link_finishes(self):
         w = self.window
         w.path.setText(str(w.root))
@@ -215,6 +246,8 @@ class ActivityTests(unittest.TestCase):
         w = self.window
         w.path.setText(str(w.root))
         links = ["https://www.imagefap.com/gallery.php?gid=1", "https://www.imagefap.com/gallery.php?gid=2"]
+        w.links.input.setPlainText(links[0])
+        w.enable_link_providers()
         w.start_download_links(links)
         self.event("link_start", 1, links[0])
         self.event("file_saved", "first.jpg")

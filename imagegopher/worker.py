@@ -19,7 +19,7 @@ from .library import library
 from .outputs import NameOptions, download_directory
 from .provider import AUTOMATIC, DIRECT_MP4, ENABLED, GOOGLE, STARTPAGE, WEB, YANDEX, target
 from .provider.google import GRID, needs_verification
-from .provider.registry import LINK_SCANNERS, PROVIDERS
+from .provider.registry import LINK_NAMES, LINK_SCANNERS, PROVIDERS, link_site
 from .provider.startpage import cooldown_seconds
 
 
@@ -240,7 +240,7 @@ def download(profile, db, search, ids, folder, folder_format, providers, threads
 
 
 def scan_links(profile, links, providers):
-    from gallery_dl import extractor
+    from gallery_dl import config, extractor
 
     from .backend.gallery_dl import gallery_links, is_gallery_list
 
@@ -248,6 +248,8 @@ def scan_links(profile, links, providers):
     scanners = [(name, scanner) for name, scanner in LINK_SCANNERS.items() if name in providers]
     seen = {}
     supported = []
+    unlisted = set()
+    inputs = set(links)
     pending = []
     last_update = None
 
@@ -271,12 +273,25 @@ def scan_links(profile, links, providers):
         seen[url] = source is not None
         if source is None:
             return False
-        if is_gallery_list(source):
+        host = urlsplit(url).hostname
+        site = link_site(host)
+        enabled = site and LINK_NAMES[site] in providers
+        if is_gallery_list(source) and (enabled or url in inputs):
             publish()
             progress(force=True)
             log(f"Finding galleries on {url}")
+            options = []
+            if enabled:
+                settings = providers[LINK_NAMES[site]]
+                options.append((("extractor",), "timeout", settings["timeout"] / 1000))
+                if settings["index_interval"]:
+                    options.append((("extractor",), "sleep-request", settings["index_interval"] / 1000))
+            with config.apply(options):
+                source.initialize()
             collect(gallery_links(source))
         else:
+            if not site and source.category != "directlink":
+                unlisted.add(host)
             pending.append(url)
         return True
 
@@ -323,6 +338,8 @@ def scan_links(profile, links, providers):
                     progress(force=True)
                     log(f"Found {len(discovered)} post links on {address} - {len(supported)} supported so far")
         publish()
+    if unlisted:
+        emit("unlisted_hosts", sorted(unlisted))
     log(f"Checked {len(seen)} unique links with gallery-dl")
     return supported
 
@@ -364,7 +381,7 @@ def main():
         resolve_conflicts = job.pop("resolve_conflicts")
         links = map(json.loads, sys.stdin)
         raise SystemExit(download_batch(links, job["directories"], root / "download-locks", emit,
-                                        resolve_conflicts, job["names"]))
+                                        resolve_conflicts, job["names"], job["providers"]))
     profile = Path(job.pop("profile"))
     if action == "search_forums":
         search_forums(profile, **job)

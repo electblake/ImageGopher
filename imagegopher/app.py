@@ -7,6 +7,7 @@ import sys
 from collections import deque
 from dataclasses import dataclass
 from datetime import date, datetime
+from math import ceil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -34,10 +35,10 @@ from tqdm import tqdm
 from .backend.yt_dlp import video_providers
 from .library import ROOT, library
 from .links import ForumsTab, LinksTab
-from .outputs import LinkQueue, NameOptions, image_domain, link_directories
+from .outputs import LinkQueue, NameOptions, link_directories
 from .provider import (AUTOMATIC, DIRECT_MP4, ENABLED, FAMOUSBOARD, FORUM_ONLY, IMAGEFAP, KAGI,
                        SCROLLLER, SITES, UNQUOTED, WEB)
-from .provider.registry import LINK_SCANNERS, PROVIDERS
+from .provider.registry import LINK_SCANNERS, PROVIDERS, link_site
 from .updates import UpdateDialog
 
 PROVIDER_FIELDS = {
@@ -1563,6 +1564,8 @@ class Window(QMainWindow):
             hosts = link_directories(links, job.pop("folder"), job.pop("folder_format"),
                                      job.pop("query"), NameOptions(**job["names"]))
             job["directories"] = {host: str(path) for host, path in hosts.items()}
+            job["providers"] = {host: self.provider_settings(site) for host in hosts
+                                if (site := link_site(host))}
             self.link_failures = 0
             self.link_count = 0
             self.files_saved = self.files_skipped = 0
@@ -1592,6 +1595,7 @@ class Window(QMainWindow):
             self.start_worker(self.process, job)
 
     def assign_link(self, process):
+        process.sleep_until = 0
         url = self.link_queue.take()
         if url is None:
             # Only a worker already on a capped host can free its next slot.
@@ -1620,13 +1624,12 @@ class Window(QMainWindow):
             process.kill()
 
     def missing_link_providers(self):
-        hosts = {QUrl(url).host().removeprefix("www.") for url in self.links.inputs}
-        if any(image_domain(host).startswith("pinterest.") for host in hosts):
-            hosts.add("pinterest.com")
-        if any(host.endswith(".tumblr.com") for host in hosts):
-            hosts.add("tumblr.com")
-        return [site for site, (name, _) in self.catalog.items()
-                if PROVIDERS[name].supports_links and site.removeprefix("www.") in hosts
+        links = self.links.selected() if self.links.results.rowCount() else self.links.inputs
+        return self.disabled_link_sites(links)
+
+    def disabled_link_sites(self, links):
+        sites = {link_site(QUrl(url).host()) for url in links}
+        return [site for site in self.catalog if site in sites
                 and (site not in self.added_sites or self.added_sites[site].host.checkState() != Qt.Checked)]
 
     def detect_link_providers(self):
@@ -1673,6 +1676,7 @@ class Window(QMainWindow):
 
     def start_scan_links(self, links):
         self.done = ""
+        self.unlisted_hosts = []
         self.link_scan_id = None
         self.links.show_scanned([])
         self.status.setText(f"Scanning {len(links)} URLs…")
@@ -1686,6 +1690,10 @@ class Window(QMainWindow):
         self.start(action="check_links", links=links)
 
     def start_download_links(self, links):
+        if self.disabled_link_sites(links):
+            self.show_link_provider_warning()
+            self.status.setText("Enable the missing providers or deselect their links to download.")
+            return
         self.done = ""
         self.total = len(links)
         self.status.setText(f"Downloading links 0 / {self.total}")
@@ -1747,8 +1755,11 @@ class Window(QMainWindow):
         for i, process in enumerate([self.process, *self.extra_workers]):
             idle = int(now - process.last_activity)
             detail = process.detail
-            if idle >= 3 and process.state() == QProcess.Running:
-                detail = f"Waiting {idle}s since last update - {detail}"
+            if process.sleep_until > now:
+                remaining = ceil(process.sleep_until - now)
+                detail = f"{process.sleep_reason} pause - {remaining}s left - {detail}"
+            elif idle >= 3 and process.state() == QProcess.Running:
+                detail = f"{detail} - No update for {idle}s"
             item = self.link_activity.item(i)
             item.setText(f"Worker {i + 1} - {detail}")
             item.setToolTip(detail)
@@ -1757,11 +1768,23 @@ class Window(QMainWindow):
         process.last_activity = monotonic()
         if kind == "link_start":
             number, url = data
+            process.link_url = url
+            process.requests = 0
             process.log_context = f"[worker={process.worker_number} item={number}]"
             process.warnings = process.errors = 0
             process.saved = process.skipped = 0
             process.detail = f"Extracting {url}"
             self.log(f"{process.log_context} Extracting - {url}")
+        elif kind == "extract_request":
+            process.requests += 1
+            process.detail = f"Request #{process.requests} to {data[0]} - {process.link_url}"
+        elif kind == "extract_response":
+            process.detail = f"Processing response #{process.requests} - {process.link_url}"
+        elif kind == "extract_sleep":
+            reason, process.sleep_until = data
+            process.sleep_reason = "API" if reason == "api" else reason.capitalize()
+        elif kind == "extract_resume":
+            process.sleep_until = 0
         elif kind == "file_start":
             process.filename = Path(data[0]).name
             process.detail = f"Downloading {process.filename}"
@@ -1787,6 +1810,11 @@ class Window(QMainWindow):
                 self.log(data[0])
             elif kind == "diagnostic":
                 level, source, message = data
+                process.last_activity = monotonic()
+                summary = message.partition("\n")[0]
+                if process.requests:
+                    summary += f" - Request #{process.requests:,}"
+                process.detail = f"{summary} - {process.link_url}"
                 if level >= logging.ERROR:
                     process.errors += 1
                 else:
@@ -1818,6 +1846,9 @@ class Window(QMainWindow):
             elif kind == "scan_links_batch":
                 self.links.append_scanned(data[0])
                 self.record_scan_progress(kind)
+            elif kind == "unlisted_hosts":
+                self.unlisted_hosts = data[0]
+                self.log("Links without provider settings: " + ", ".join(self.unlisted_hosts))
             elif kind == "scanned":
                 self.progress.setValue(self.progress.maximum())
                 self.progress_text.setText(self.links.summary.text())
@@ -1826,10 +1857,14 @@ class Window(QMainWindow):
                 self.links.show_checked(data[0])
                 self.save_scan(kind, data[0])
                 self.done = self.links.summary.text()
-            elif kind in ("link_start", "file_start", "file_progress", "file_saved", "file_skipped"):
+            elif kind in ("link_start", "extract_request", "extract_response", "extract_sleep",
+                          "extract_resume", "file_start", "file_progress", "file_saved", "file_skipped"):
                 self.link_activity_event(process, kind, data)
             elif kind == "link_complete":
                 number, url, status, elapsed = data
+                site = link_site(urlsplit(url).hostname)
+                if site in self.added_sites:
+                    self.set_last_used(site, date.today().isoformat())
                 outcome = "Failed" if status else "Completed"
                 process.detail = (f"{outcome} - elapsed={elapsed:.3f}s saved={process.saved} "
                                   f"skipped={process.skipped} warnings={process.warnings} "
@@ -1954,6 +1989,7 @@ class Window(QMainWindow):
             self.trim_scans("Forums", self.history_limit.value())
         if self.action == "scan_links":
             self.links.show_scanned(self.links.urls)
+            self.detect_link_providers()
             self.done = self.links.summary.text()
             if self.capability == "Links":
                 self.populate_history()
@@ -2001,7 +2037,11 @@ class Window(QMainWindow):
         logger.log(logging.ERROR if code and not self.stopping else logging.INFO,
                    "[%s] Finished - elapsed=%.3fs exit=%d - %s", self.action, elapsed, code, self.status.text())
         if self.action == "scan_links" and not self.stopping and code == 0 and self.links.auto_download.isChecked():
-            self.links.download.click()
+            if self.unlisted_hosts:
+                self.status.setText("Review links before downloading. No provider settings for "
+                                    + ", ".join(self.unlisted_hosts))
+            else:
+                self.links.download.click()
 
     def closeEvent(self, event):
         if self.temporary_profile is None:

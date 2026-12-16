@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication, QPushButton
 from imagegopher.app import Window
 from imagegopher.backend import browser
 from imagegopher.links import LinksTab
-from imagegopher.provider import FAMOUSBOARD, SITES, VIPER
+from imagegopher.provider import FAMOUSBOARD, IMAGEFAP, SITES, VIPER
 from imagegopher.provider.registry import LINK_SCANNERS
 from imagegopher.outputs import LinkQueue, NameOptions, link_directories
 from imagegopher.worker import scan_links
@@ -72,8 +72,32 @@ class LinksTests(unittest.TestCase):
               patch("gallery_dl.extractor.imagefap.ImagefapUserExtractor.folders", return_value=["456"]),
               patch("gallery_dl.extractor.imagefap.ImagefapFolderExtractor.galleries",
                     return_value=[("123", "Gallery", "Folder")]) as galleries):
-            self.assertEqual(scan_links(self.root, ["https://example.org/page", gallery], {}), [gallery])
+            providers = {IMAGEFAP: dict(timeout=5000, index_interval=0)}
+            self.assertEqual(scan_links(self.root, ["https://example.org/page", gallery], providers), [gallery])
             galleries.assert_called_once()
+
+    def test_discovered_disabled_listing_is_not_expanded(self):
+        profile = "https://www.imagefap.com/profile/artist"
+        with (patch.object(browser, "browser_context"), patch("imagegopher.worker.emit"),
+              patch.object(browser, "page_links", return_value=[profile]),
+              patch("gallery_dl.extractor.imagefap.ImagefapUserExtractor.folders") as folders):
+            self.assertEqual(scan_links(self.root, ["https://example.org/page"], {}), [profile])
+            folders.assert_not_called()
+
+    def test_unlisted_extractor_requires_manual_download(self):
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        window.path.setText(str(self.root))
+        tab = window.links
+        url = "https://imx.to/i/abc123"
+        tab.input.setPlainText(url)
+        tab.auto_download.click()
+        tab.scan.click()
+        self.assertTrue(window.process.waitForFinished(15000))
+        self.assertEqual(window.action, "scan_links")
+        self.assertEqual(tab.selected(), [url])
+        self.assertIn("imx.to", window.status.text())
+        self.assertTrue(tab.download.isEnabled())
 
     def test_empty_listing_has_no_downloadable_rows(self):
         with (patch("gallery_dl.extractor.pinterest.PinterestAPI.boards", return_value=[]),
