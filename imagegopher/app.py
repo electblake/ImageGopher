@@ -614,6 +614,10 @@ class Window(QMainWindow):
         self.limit.setRange(1, 10000)
         self.limit.setValue(self.settings.value("limit_per_site", 500, type=int))
         self.limit.valueChanged.connect(lambda value: self.settings.setValue("limit_per_site", value))
+        self.total_limit = QSpinBox()
+        self.total_limit.setRange(1, 10000)
+        self.total_limit.setValue(self.settings.value("total_limit", 1500, type=int))
+        self.total_limit.valueChanged.connect(lambda value: self.settings.setValue("total_limit", value))
         self.visit = button("Search", self.start_visit)
         self.stop = button("Stop", self.stop_job)
         self.stop.setEnabled(False)
@@ -622,7 +626,7 @@ class Window(QMainWindow):
         self.index = button("Index", lambda: self.proceed("index"))
         self.index.hide()
         body.addLayout(row(self.provider, self.query, QLabel("Limit per site"), self.limit,
-                           self.visit, self.stop, self.clear, self.index))
+                           QLabel("Limit"), self.total_limit, self.visit, self.stop, self.clear, self.index))
         self.history = QComboBox()
         self.search = None
         self.history.setPlaceholderText("Select from History")
@@ -1335,7 +1339,8 @@ class Window(QMainWindow):
         self.busy = busy
         for provider in self.added_sites.values():
             provider.chrome.setEnabled(not busy)
-        for widget in (self.provider, self.query, self.limit, self.history, self.choose, self.path, self.folder_format,
+        for widget in (self.provider, self.query, self.limit, self.total_limit, self.history, self.choose, self.path,
+                       self.folder_format,
                        self.resolve_conflicts, self.replace_spaces, self.space_replacement, self.remove_non_alphanumeric,
                        self.sites, self.manage_providers, self.profiles.widget(), self.clear,
                        self.history_dock.widget()):
@@ -1698,7 +1703,8 @@ class Window(QMainWindow):
         for host in self.selected_hosts():
             name, url = self.enabled[host]
             jobs.append((name, url if name == WEB and not self.web_mode else query))
-        self.start(action="visit", jobs=jobs, query=query, limit=self.limit.value())
+        self.start(action="visit", jobs=jobs, query=query, limit=self.limit.value(),
+                   total_limit=self.total_limit.value())
 
     def proceed(self, action):
         self.cancel.hide()

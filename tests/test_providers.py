@@ -521,6 +521,21 @@ class ProviderTests(unittest.TestCase):
             self.assertEqual(reopened.provider_settings(site)["quote_queries"],
                              name in (FAMOUSBOARD, PICTOA, REDGIFS, SCROLLLER, LISTAL, BUNKR, PORNGIFPIC))
 
+    def test_total_limit_stops_mid_site_and_skips_remaining_sites(self):
+        db = library(self.root)
+        self.addCleanup(db.close)
+        settings = {site: dict(quote_queries=False) for site in ("www.bing.com", "yandex.com", "www.google.com")}
+        a, b, c, d = [(("https://example.org/" + key, "", key, 900, 600), b"preview") for key in "abcd"]
+        jobs = [(provider, "flowers") for provider in (BING, YANDEX, GOOGLE)]
+        with (patch("imagegopher.worker.browser.search_page"),
+              patch("imagegopher.worker.browser.open_results", side_effect=[[a, b, c], [b, c, d]]) as opened,
+              patch("imagegopher.worker.emit") as emit):
+            visit(self.root, db, jobs, "flowers", 2, settings, total_limit=3)
+        self.assertEqual(opened.call_count, 2)
+        emit.assert_called_with("indexed", 3)
+        origins = db.execute("SELECT provider FROM image_origins ORDER BY image_id")
+        self.assertEqual([row[0] for row in origins], [BING, BING, YANDEX])
+
     def test_combined_search_preserves_origins_and_download_settings(self):
         db = library(self.root)
         self.addCleanup(db.close)
@@ -538,7 +553,7 @@ class ProviderTests(unittest.TestCase):
             page = context.pages[0]
             cdp = context.new_cdp_session.return_value
             cdp.send.return_value = {"windowId": 42}
-            visit(self.root, db, [(BING, query), (YANDEX, query)], query, 1, settings)
+            visit(self.root, db, [(BING, query), (YANDEX, query)], query, 1, settings, total_limit=1500)
             context.new_cdp_session.assert_called_once_with(page)
             cdp.send.assert_called_with("Browser.setWindowBounds", {
                 "windowId": 42, "bounds": {"windowState": "minimized"},
@@ -620,14 +635,14 @@ class ProviderTests(unittest.TestCase):
               patch("imagegopher.provider.google.google_results", return_value=[])):
             page = search.return_value.__enter__.return_value
             page.url = "https://www.google.com/sorry/index"
-            visit(self.root, db, [(GOOGLE, "red")], "red", 1, settings)
+            visit(self.root, db, [(GOOGLE, "red")], "red", 1, settings, total_limit=1500)
             emit.assert_any_call("google_verification", 456)
             page.locator.return_value.first.wait_for.assert_called_once_with(state="visible")
             emit.assert_any_call("google_verified")
             emit.reset_mock()
             page.url = "https://www.google.com/search?q=red"
             page.locator.return_value.first.is_visible.return_value = True
-            visit(self.root, db, [(GOOGLE, "red")], "red", 1, settings)
+            visit(self.root, db, [(GOOGLE, "red")], "red", 1, settings, total_limit=1500)
             self.assertFalse(any(call.args[0].startswith("google_") for call in emit.call_args_list))
 
     def test_google_reads_metadata_after_verification_navigation_loads(self):

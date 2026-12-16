@@ -33,7 +33,7 @@ class DuckDuckGoTests(unittest.TestCase):
         for response, body in zip(responses, [b"flower", b"rose"]):
             response.body.return_value = body
         page.request.get.side_effect = responses
-        visit(self.root, self.db, [(DUCK, "flowers")], "flowers", 2, self.settings)
+        visit(self.root, self.db, [(DUCK, "flowers")], "flowers", 2, self.settings, total_limit=1500)
         self.browser.assert_called_once_with(self.root, headless=False)
         predicate, = page.expect_response.call_args.args
         self.assertFalse(predicate(Mock(url="https://duckduckgo.com/i.js", status=202)))

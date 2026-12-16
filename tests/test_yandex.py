@@ -41,7 +41,7 @@ class YandexTests(unittest.TestCase):
         self.page.locator.return_value.get_attribute.side_effect = [
             search_state(["red", "pink"], False), search_state(["pink", "white"], True)]
         self.page.request.get.return_value.body.return_value = b"preview"
-        visit(self.root, self.db, [(YANDEX, "roses")], "roses", 10, self.settings)
+        visit(self.root, self.db, [(YANDEX, "roses")], "roses", 10, self.settings, total_limit=1500)
         self.browser.assert_called_once_with(self.root, headless=False)
         self.assertEqual([c.args[0] for c in self.page.goto.call_args_list],
                          [self.url, self.url + "&p=1&numdoc=30"])
@@ -67,7 +67,7 @@ class YandexTests(unittest.TestCase):
         self.page.locator.return_value.get_attribute.side_effect = [
             search_state(["red"], False), PlaywrightTimeoutError("missing results")]
         with self.assertRaises(PlaywrightTimeoutError):
-            visit(self.root, self.db, [(YANDEX, "roses")], "roses", 10, self.settings)
+            visit(self.root, self.db, [(YANDEX, "roses")], "roses", 10, self.settings, total_limit=1500)
         reader = library(self.root)
         self.addCleanup(reader.close)
         self.assertEqual(reader.execute("SELECT title FROM images").fetchone()[0], "red")
@@ -84,20 +84,20 @@ class YandexTests(unittest.TestCase):
         self.page.goto.side_effect = navigate
         self.page.locator.return_value.get_attribute.return_value = search_state([], True)
         with patch("imagegopher.worker.browser.browser_pid", return_value=456):
-            visit(self.root, self.db, [(YANDEX, "roses")], "roses", 10, self.settings)
+            visit(self.root, self.db, [(YANDEX, "roses")], "roses", 10, self.settings, total_limit=1500)
         self.emit.assert_has_calls([call("yandex_verification", 456), call("yandex_verified"),
                                     call("provider_complete", self.site)])
 
     def test_limit_does_not_load_next_page(self):
         self.page.locator.return_value.get_attribute.return_value = search_state(["red"], False)
         self.page.request.get.return_value.body.return_value = b"preview"
-        visit(self.root, self.db, [(YANDEX, "roses")], "roses", 1, self.settings)
+        visit(self.root, self.db, [(YANDEX, "roses")], "roses", 1, self.settings, total_limit=1500)
         self.page.goto.assert_called_once_with(self.url, wait_until="domcontentloaded")
         self.emit.assert_called_with("indexed", 1)
 
     def test_empty_finished_page_still_has_a_next_link(self):
         self.page.locator.return_value.get_attribute.return_value = search_state([], True)
-        visit(self.root, self.db, [(YANDEX, "roses")], "roses", 10, self.settings)
+        visit(self.root, self.db, [(YANDEX, "roses")], "roses", 10, self.settings, total_limit=1500)
         self.page.goto.assert_called_once_with(self.url, wait_until="domcontentloaded")
         self.page.request.get.assert_not_called()
         self.emit.assert_called_with("indexed", 0)

@@ -64,7 +64,7 @@ def index(db, provider, site, limit, results, seen, collection, search):
     return search
 
 
-def visit(profile, db, jobs, query, limit, providers):
+def visit(profile, db, jobs, query, limit, providers, total_limit):
     multiple = len(jobs) > 1
     automatic = multiple or jobs[0][0] in AUTOMATIC
     needs_window = any(PROVIDERS[name].visible for name, _ in jobs)
@@ -105,10 +105,13 @@ def visit(profile, db, jobs, query, limit, providers):
                 if input() == "cancel":
                     return
             collection = (ENABLED, query, "") if multiple else (provider, term, site)
-            search = index(db, provider, site, limit, results, seen, collection, search)
+            site_limit = min(limit, total_limit - len(seen))
+            search = index(db, provider, site, site_limit, results, seen, collection, search)
             if provider == YANDEX:
                 page.remove_listener("domcontentloaded", yandex_loaded)
             emit("provider_complete", site)
+            if len(seen) == total_limit:
+                break
     emit("indexed", len(seen))
 
 

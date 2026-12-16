@@ -33,7 +33,7 @@ class BingTests(unittest.TestCase):
     def test_pagination_deduplication_and_original_download(self):
         self.grid.get_attribute.side_effect = ["/images/async?first=2", ""]
         self.tiles.side_effect = [[tile(1)], [tile(1), tile(2)]]
-        visit(self.root, self.db, [(BING, "flowers")], "flowers", 5, self.settings)
+        visit(self.root, self.db, [(BING, "flowers")], "flowers", 5, self.settings, total_limit=1500)
         self.browser.assert_called_once_with(self.root, headless=True)
         self.browser.return_value.__enter__.return_value.new_cdp_session.assert_not_called()
         self.assertEqual([c.args[0] for c in self.page.goto.call_args_list],
@@ -58,7 +58,7 @@ class BingTests(unittest.TestCase):
     def test_limit_stops_before_next_page(self):
         self.grid.get_attribute.return_value = "/images/async?first=3"
         self.tiles.return_value = [tile(1), tile(2)]
-        visit(self.root, self.db, [(BING, "flowers")], "flowers", 1, self.settings)
+        visit(self.root, self.db, [(BING, "flowers")], "flowers", 1, self.settings, total_limit=1500)
         self.page.goto.assert_called_once_with(self.url, wait_until="domcontentloaded")
         self.page.request.get.assert_called_once_with("https://ts1.mm.bing.net/th?id=1",
                                                       fail_on_status_code=True, timeout=9000)

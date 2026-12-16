@@ -42,7 +42,7 @@ class FlickrTests(unittest.TestCase):
         self.scripts.side_effect = [search_script([photo("1")], False),
                                     search_script([None, photo("1"), photo("2")], True)]
         self.page.request.get.return_value.body.return_value = b"preview"
-        visit(self.root, self.db, [(FLICKR, "flowers")], "flowers", 10, self.settings)
+        visit(self.root, self.db, [(FLICKR, "flowers")], "flowers", 10, self.settings, total_limit=1500)
         self.browser.assert_called_once_with(self.root, headless=True)
         self.assertEqual([c.args[0] for c in self.page.goto.call_args_list],
                          [self.url, self.url + "&page=2"])
@@ -64,7 +64,7 @@ class FlickrTests(unittest.TestCase):
 
     def test_empty_search(self):
         self.scripts.return_value = search_script([], True)
-        visit(self.root, self.db, [(FLICKR, "flowers")], "flowers", 10, self.settings)
+        visit(self.root, self.db, [(FLICKR, "flowers")], "flowers", 10, self.settings, total_limit=1500)
         self.page.request.get.assert_not_called()
         self.emit.assert_called_with("indexed", 0)
         self.assertIsNone(self.db.execute("SELECT id FROM searches").fetchone())

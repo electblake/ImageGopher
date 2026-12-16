@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added a **Limit** setting to **Search** that defaults to 1,500 unique results across all sites. ImageGopher remembers the setting between sessions.
 - Added **Go to Bottom** to **Activity** to resume following new log entries after scrolling up.
 - Added Tumblr image searches to **Search**, multi-image photosets to **Forums**, and Tumblr blog and post detection to **Links**.
 - Added PornGIFPic pin searches to **Search** and support for pin and board URLs in **Links**.

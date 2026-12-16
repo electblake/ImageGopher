@@ -94,13 +94,21 @@ class HistoryTests(unittest.TestCase):
         row, = db.execute("SELECT capability, operation, inputs, urls FROM scans")
         self.assertEqual(tuple(row), ("Links", "Scan", '["profile"]', '["gallery"]'))
 
-    def test_limit_per_site_persists_across_restarts(self):
+    def test_search_limits_persist_across_restarts(self):
         self.assertEqual(self.window.limit.value(), 500)
+        self.assertEqual(self.window.total_limit.value(), 1500)
         self.window.limit.setValue(125)
+        self.window.total_limit.setValue(350)
         self.window.settings.sync()
         reopened = Window()
         self.addCleanup(reopened.close)
         self.assertEqual(reopened.limit.value(), 125)
+        self.assertEqual(reopened.total_limit.value(), 350)
+        with patch.object(reopened, "start") as start:
+            reopened.query.setText("flowers")
+            reopened.start_visit()
+        self.assertEqual(start.call_args.kwargs["limit"], 125)
+        self.assertEqual(start.call_args.kwargs["total_limit"], 350)
 
     def test_query_typeahead_shares_recent_strings_across_tabs_and_restarts(self):
         window = self.window
