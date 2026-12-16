@@ -53,14 +53,39 @@ class ImageEngineTests(unittest.TestCase):
         self.assertEqual(parse_qs(urlsplit(self.page.url).query)["word"], ['"A & B"'])
 
     def test_startpage_form_and_next(self):
+        self.startpage_search([], [])
+
+    def test_startpage_rate_limit_on_next(self):
+        self.startpage_search([("/last", 302)], [5000, 5000, 5000, 17_000])
+
+    def test_startpage_repeated_429(self):
+        with patch("imagegopher.provider.startpage.time", return_value=0):
+            self.startpage_search([("/", 429), ("/sp/search", 429), ("/first", 429)],
+                                  [60_000, 5000, 90_000, 5000, 5000, 25_000])
+
+    def startpage_search(self, blocks, blocked_waits):
         submissions = []
+        expected_searches = 1 + sum(path != "/" for path, _ in blocks)
+        blocked = "https://cdn.startpage.com/sp/cdn/error-pages/blocked-rate-limit.html"
+        self.context.route(blocked, lambda route: route.fulfill(
+            content_type="text/html", body="Too many requests. Wait a minute and try your search again."))
 
         def render(route):
             path = urlsplit(route.request.url).path
+            if path == "/sp/search":
+                submissions.append(parse_qs(route.request.post_data))
+            if blocks and path == blocks[0][0]:
+                _, status = blocks.pop(0)
+                if status == 302:
+                    route.fulfill(status=status, headers={"Location": blocked, "Retry-After": "17"})
+                else:
+                    headers = {"/": {}, "/sp/search": {"Retry-After": "90"},
+                               "/first": {"Retry-After": "Thu, 01 Jan 1970 00:00:25 GMT"}}[path]
+                    route.fulfill(status=status, headers=headers, body="Too many requests")
+                return
             if path == "/":
                 body = '<form method="post" action="/sp/search"><input id="q" name="query"></form>'
             elif path == "/sp/search":
-                submissions.append(parse_qs(route.request.post_data))
                 body = '<form action="/first"><button data-testid="Images">Images</button></form>'
             else:
                 images = [dict(rawImageUrl=f"https://cdn.example/{n}.jpg", altClickUrl="https://example.org/",
@@ -75,5 +100,8 @@ class ImageEngineTests(unittest.TestCase):
             route.fulfill(content_type="text/html", body=body)
 
         self.context.route(SITES[STARTPAGE] + "**", render)
-        self.check_results(STARTPAGE, False)
-        self.assertEqual(submissions, [{"query": ["A & B"]}])
+        with patch.object(self.page, "wait_for_timeout") as wait:
+            self.check_results(STARTPAGE, False)
+        waits = [call.args[0] for call in wait.call_args_list]
+        self.assertEqual(waits, blocked_waits + [5000] * 3)
+        self.assertEqual(submissions, [{"query": ["A & B"]}] * expected_searches)

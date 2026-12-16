@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Removed Pinterest pin searches and the **Send pins to Links** button from **Search**. You can still find boards in **Forums** and download pins and boards in **Links**.
 
+### Fixed
+
+- Fixed Startpage Images searches stalling at rate limits. Searches now pause for the cooldown Startpage specifies and resume automatically without duplicating results.
+
 ## [0.7.1] - 2026-12-14
 
 ### Changed

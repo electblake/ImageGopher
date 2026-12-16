@@ -17,9 +17,10 @@ from urllib.parse import urlsplit
 from .backend import browser
 from .library import library
 from .outputs import NameOptions, download_directory
-from .provider import AUTOMATIC, DIRECT_MP4, ENABLED, GOOGLE, WEB, YANDEX, target
+from .provider import AUTOMATIC, DIRECT_MP4, ENABLED, GOOGLE, STARTPAGE, WEB, YANDEX, target
 from .provider.google import GRID, needs_verification
 from .provider.registry import LINK_SCANNERS, PROVIDERS
+from .provider.startpage import cooldown_seconds
 
 
 def emit(*values, stream=sys.stdout):
@@ -71,6 +72,8 @@ def visit(profile, db, jobs, query, limit, providers):
         def document_response(response):
             if response.request.is_navigation_request() and response.frame == page.main_frame:
                 emit("document_status", response.status)
+                if provider == STARTPAGE and (delay := cooldown_seconds(response)) is not None:
+                    emit("log", f"Startpage rate limit reached. Resuming search in {delay} seconds.")
 
         def yandex_loaded():
             if "/showcaptcha" in urlsplit(page.url).path:
