@@ -778,7 +778,14 @@ class Window(QMainWindow):
         self.activity_handler = ActivityHandler(self.activity_message)
         logger.addHandler(self.activity_handler)
         scrollbar = self.output.verticalScrollBar()
-        scroll_bottom = button("Scroll to Bottom", lambda: scrollbar.setValue(scrollbar.maximum()))
+        scroll_bottom = button("Go to Bottom", lambda: scrollbar.setValue(scrollbar.maximum()))
+
+        def update_scroll_button():
+            scroll_bottom.setEnabled(scrollbar.value() < scrollbar.maximum())
+
+        scrollbar.valueChanged.connect(update_scroll_button)
+        scrollbar.rangeChanged.connect(update_scroll_button)
+        update_scroll_button()
         copy_all = button("Copy output", lambda: QApplication.clipboard().setText(self.output.toPlainText()))
         copy_selection = button("Copy selection", self.output.copy)
         copy_selection.setEnabled(False)

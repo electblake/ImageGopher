@@ -34,19 +34,28 @@ class ActivityTests(unittest.TestCase):
         w = self.window
         w.show()
         self.app.processEvents()
+        buttons = w.activity_dock.findChildren(QPushButton)
+        go_to_bottom = next(b for b in buttons if b.text() == "Go to Bottom")
+        self.assertFalse(go_to_bottom.isEnabled())
         w.activity_message.emit("\n".join(map(str, range(500))))
         scrollbar = w.output.verticalScrollBar()
         scrollbar.setValue(0)
+        self.assertTrue(go_to_bottom.isEnabled())
         w.activity_message.emit("Still working")
         self.assertLess(scrollbar.value(), scrollbar.maximum())
 
-        buttons = w.activity_dock.findChildren(QPushButton)
-        next(b for b in buttons if b.text() == "Scroll to Bottom").click()
+        go_to_bottom.click()
+        self.assertFalse(go_to_bottom.isEnabled())
         bottom = scrollbar.maximum()
         self.assertEqual(scrollbar.value(), bottom)
         w.activity_message.emit("Next update")
         self.assertGreater(scrollbar.maximum(), bottom)
         self.assertEqual(scrollbar.value(), scrollbar.maximum())
+        self.assertFalse(go_to_bottom.isEnabled())
+        scrollbar.setValue(0)
+        self.assertTrue(go_to_bottom.isEnabled())
+        w.output.clear()
+        self.assertFalse(go_to_bottom.isEnabled())
 
     def test_activity_follows_logs_and_search_without_known_total(self):
         w = self.window
