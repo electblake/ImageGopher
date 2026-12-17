@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-17
+
 ### Added
 
 - Added **Allow verification in Chrome** to browser providers that normally run in the background. Enable it to bring Chrome forward and complete a verification prompt during a search.
