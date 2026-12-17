@@ -1,13 +1,14 @@
 from itertools import batched
 from urllib.parse import urlencode
 
-from ..backend.browser import Provider, request_bytes
+from ..backend.browser import request_bytes
 from ..backend.gallery_dl import Message, search_extractor
 from . import IMGUR, SITES, format_query
+from .base import SearchProvider, ForumProvider
 
 
-class Imgur(Provider):
-    supports_forums = True
+class Imgur(SearchProvider, ForumProvider):
+    uses_browser_search = False
     supports_links = True
     source_referer = True
 

@@ -1,8 +1,9 @@
 from urllib.parse import quote
 
-from ..backend.browser import Provider, request_bytes
+from ..backend.browser import request_bytes
 from ..backend.gallery_dl import search_extractor
 from . import SITES, TUMBLR, format_query
+from .base import SearchProvider, ForumProvider
 
 
 def photo_pages(term, timeout):
@@ -23,9 +24,9 @@ def photo_pages(term, timeout):
         params = timeline["_links"]["next"]["query_params"]
 
 
-class Tumblr(Provider):
+class Tumblr(SearchProvider, ForumProvider):
+    uses_browser_search = False
     supports_links = True
-    supports_forums = True
     source_referer = True
 
     def open(self, page, term, seen, timeout):

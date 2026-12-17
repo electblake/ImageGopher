@@ -1,11 +1,16 @@
-from ..backend.browser import Provider, preview_bytes, tiles
+from ..backend.browser import load_page, preview_bytes, tiles
+from .base import SearchProvider
 
 
-class WebPage(Provider):
+class WebPage(SearchProvider):
     selector = "img:visible"
     metadata = """img => [img.currentSrc, location.href, img.alt,
                            img.naturalWidth, img.naturalHeight,
                            img.closest('a[href]') !== null]"""
+
+    def open(self, page, url, seen, timeout):
+        load_page(page, url)
+        return self.results(page, seen)
 
     def results(self, page, seen):
         items = page.locator(self.selector)

@@ -1,12 +1,13 @@
 from urllib.parse import urlencode
 
-from ..backend.browser import Provider, request_bytes
+from ..backend.browser import navigate, request_bytes
 from . import EROME, SITES, format_query
+from .base import SearchProvider, ForumProvider
 
 
 def album_pages(page, url, interval):
     while True:
-        page.goto(url, wait_until="domcontentloaded")
+        navigate(page, url)
         albums = page.locator("a.album-title").evaluate_all(
             "links => links.map(a => [a.href, a.textContent.trim()])")
         following = page.locator('a[rel="next"]').evaluate_all("links => links.map(a => a.href)")
@@ -17,8 +18,7 @@ def album_pages(page, url, interval):
         page.wait_for_timeout(interval)
 
 
-class EroMe(Provider):
-    supports_forums = True
+class EroMe(SearchProvider, ForumProvider):
     supports_links = True
     source_referer = True
 
@@ -29,7 +29,7 @@ class EroMe(Provider):
     def open(self, page, url, seen, timeout):
         for albums in album_pages(page, url, 0):
             for source, title in albums:
-                page.goto(source, wait_until="domcontentloaded")
+                navigate(page, source)
                 for group in page.locator(".media-group").all():
                     video = group.locator(".video-lg video")
                     if video.count():

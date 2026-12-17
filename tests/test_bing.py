@@ -25,6 +25,7 @@ class BingTests(unittest.TestCase):
         self.settings = {"www.bing.com": dict(timeout=9000, index_interval=0, download_interval=750, quote_queries=True)}
         self.site, self.url = target(BING, "flowers", self.settings)
         self.page = Mock(url=self.url)
+        self.page.locator.return_value.filter.return_value.first.is_visible.return_value = False
         self.browser.return_value.__enter__.return_value.pages = [self.page]
         self.grid = self.page.locator.return_value.first
         self.tiles = self.grid.locator.return_value.evaluate_all
@@ -63,3 +64,12 @@ class BingTests(unittest.TestCase):
         self.page.request.get.assert_called_once_with("https://ts1.mm.bing.net/th?id=1",
                                                       fail_on_status_code=True, timeout=9000)
         self.emit.assert_called_with("indexed", 1)
+
+    def test_verification_setting_starts_minimized_chrome(self):
+        self.settings[self.site]["chrome_verification"] = True
+        self.grid.get_attribute.return_value = ""
+        self.tiles.return_value = []
+        with patch("imagegopher.backend.browser.minimize_window") as minimize:
+            visit(self.root, self.db, [(BING, "flowers")], "flowers", 1, self.settings, total_limit=1500)
+        self.browser.assert_called_once_with(self.root, headless=False)
+        minimize.assert_called_once_with(self.browser.return_value.__enter__.return_value, self.page)

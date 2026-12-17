@@ -4,11 +4,10 @@ from urllib.parse import parse_qs, urlsplit
 
 from ..backend import browser
 from . import format_query
+from .base import ForumProvider
 
 
-class VBulletin:
-    supports_forums = True
-    supports_search = False
+class VBulletin(ForumProvider):
     supports_links = True
     thread = re.compile(r"(/threads/\d+(?:-[^/]*)?)(?:/page\d+)?/?")
 
@@ -32,7 +31,7 @@ class VBulletin:
         while url not in visited:
             visited.add(url)
             log(f"Opening {url}")
-            response = page.goto(url, wait_until="domcontentloaded")
+            response = browser.navigate(page, url)
             log(f"HTTP {response.status} - {page.title()} - {response.url.split('?')[0]}")
             if "retry-after" in response.headers:
                 log(f"Retry-After: {response.headers['retry-after']}")
@@ -48,7 +47,7 @@ class VBulletin:
             url = self.origin + following.first.evaluate("link => link.pathname")
 
     def forum_pages(self, page, query, settings, emit):
-        page.goto(self.origin + "/search.php", wait_until="domcontentloaded")
+        browser.navigate(page, self.origin + "/search.php")
         form = page.locator("#searchform")
         for box in form.locator('input[name="type[]"]').all():
             box.uncheck()
@@ -65,7 +64,9 @@ class VBulletin:
             browser.minimize_window(page.context, page)
             emit("forum_submitted")
         else:
+            browser.wait_for_host(page, self.origin)
             form.locator('[name="dosearch"]').first.click()
+            browser.check_challenge(page)
         page.wait_for_url(re.compile(r"[?&]searchid=\d+"), wait_until="domcontentloaded")
 
         while True:
@@ -74,5 +75,7 @@ class VBulletin:
             following = page.locator('.pagination a[rel="next"][href*="searchid="]')
             if not following.count():
                 return
+            browser.wait_for_host(page, self.origin)
             following.first.click()
             page.wait_for_load_state("domcontentloaded")
+            browser.check_challenge(page)

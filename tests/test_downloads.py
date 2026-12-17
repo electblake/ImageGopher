@@ -3,7 +3,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from imagegopher.library import library
 from imagegopher.outputs import NameOptions
@@ -11,6 +11,61 @@ from imagegopher.worker import Download, run_downloads
 
 
 class DownloadTests(unittest.TestCase):
+    def test_retry_after_spaces_later_downloads_without_replaying_the_blocked_file(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        db = library(root)
+        self.addCleanup(db.close)
+        jobs = [Download(key, f"https://{host}/{key}", root, {}, 5000, host, {"site": 2}, False)
+                for key, host in enumerate(["a.test", "a.test", "b.test"], 1)]
+        now = 0
+        requests = []
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        def get(url, **kwargs):
+            requests.append((url, now))
+            if url == jobs[0].url:
+                return Mock(url=url, ok=False, status=429, headers={"retry-after": "10"})
+            return Mock(ok=False, status=404, headers={})
+
+        with (patch("imagegopher.backend.browser.sync_playwright") as playwright,
+              patch("imagegopher.worker.monotonic", side_effect=lambda: now),
+              patch("imagegopher.worker.sleep", side_effect=advance),
+              patch("imagegopher.worker.emit") as emit):
+            playwright.return_value.__enter__.return_value.request.new_context.return_value.get.side_effect = get
+            run_downloads(db, jobs, {}, 1, 1)
+        self.assertEqual(requests, [(jobs[0].url, 0), (jobs[2].url, 2), (jobs[1].url, 10)])
+        emit.assert_any_call("skipped", 1, "HTTP 429", jobs[0].url)
+
+    def test_redirect_cools_down_the_host_that_sent_retry_after(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        db = library(root)
+        self.addCleanup(db.close)
+        jobs = [Download(key, f"https://{host}/{key}", root, {}, 5000, host, {}, False)
+                for key, host in enumerate(["origin.test", "origin.test", "cdn.test"], 1)]
+        now = 0
+        requests = []
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        def get(url, **kwargs):
+            requests.append((url, now))
+            if url == jobs[0].url:
+                return Mock(url="https://cdn.test/image", ok=False, status=503, headers={"retry-after": "5"})
+            return Mock(url=url, ok=False, status=404, headers={})
+
+        with (patch("imagegopher.backend.browser.sync_playwright") as playwright,
+              patch("imagegopher.worker.monotonic", side_effect=lambda: now),
+              patch("imagegopher.worker.sleep", side_effect=advance),
+              patch("imagegopher.worker.emit")):
+            playwright.return_value.__enter__.return_value.request.new_context.return_value.get.side_effect = get
+            run_downloads(db, jobs, {}, 1, 1)
+        self.assertEqual(requests, [(jobs[0].url, 0), (jobs[1].url, 0), (jobs[2].url, 5)])
+
     def test_mp4_saved_only_for_providers_with_direct_video_support(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         db = library(root)

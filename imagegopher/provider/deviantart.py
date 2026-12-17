@@ -1,8 +1,10 @@
-from ..backend.browser import Provider, request_bytes
+from ..backend.browser import request_bytes
 from ..backend.gallery_dl import Message, search_extractor
+from .base import SearchProvider
 
 
-class DeviantArt(Provider):
+class DeviantArt(SearchProvider):
+    uses_browser_search = False
     supports_links = True
     source_referer = True
 

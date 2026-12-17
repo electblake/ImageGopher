@@ -1155,6 +1155,9 @@ class Window(QMainWindow):
     def provider_settings(self, site):
         settings = {}
         name = self.catalog[site][0]
+        if PROVIDERS[name].uses_browser_search and not PROVIDERS[name].visible and name != WEB:
+            settings["chrome_verification"] = self.settings.value(
+                f"providers/{site}/chrome_verification", False, type=bool)
         if name != WEB:
             settings["quote_queries"] = self.settings.value(
                 f"providers/{site}/quote_queries", name not in UNQUOTED, type=bool)
@@ -1183,6 +1186,13 @@ class Window(QMainWindow):
                 quotes.toggled.connect(
                     lambda checked: self.settings.setValue(f"providers/{site}/quote_queries", checked))
                 form.addRow(quotes)
+            if "chrome_verification" in settings:
+                verify = QCheckBox("Allow verification in Chrome")
+                verify.setToolTip("Start Chrome minimized so you can complete verification prompts during searches.")
+                verify.setChecked(settings["chrome_verification"])
+                verify.toggled.connect(
+                    lambda checked: self.settings.setValue(f"providers/{site}/chrome_verification", checked))
+                form.addRow(verify)
             if name == IMAGEFAP:
                 sizes = QComboBox()
                 sizes.setAccessibleName("Forums results per page")
@@ -1821,6 +1831,10 @@ class Window(QMainWindow):
                     process.warnings += 1
                 for line in message.splitlines():
                     logger.log(level, "%s [%s] %s", process.log_context, source, line)
+            elif kind == "verification":
+                pid, host = data
+                self.log(f"{host} needs verification in Chrome.")
+                self.verification.show_for(pid, host, f"Complete the verification prompt for {host} in Chrome.")
             elif kind in ("google_verification", "yandex_verification", "forum_verification", "scrolller_verification"):
                 provider, instruction = {
                     "google_verification": ("Google Images", "Complete Google's prompt in Chrome."),
@@ -1830,7 +1844,7 @@ class Window(QMainWindow):
                 }[kind]
                 self.log(f"{provider} needs verification in Chrome.")
                 self.verification.show_for(data[0], provider, instruction)
-            elif kind in ("google_verified", "yandex_verified", "forum_submitted", "scrolller_verified"):
+            elif kind in ("verified", "google_verified", "yandex_verified", "forum_submitted", "scrolller_verified"):
                 self.verification.close()
             elif kind == "forums":
                 self.forums.append_results(data[0])

@@ -1,7 +1,8 @@
 import json
 from urllib.parse import urljoin
 
-from ..backend.browser import Provider, request_bytes, scripts
+from ..backend.browser import navigate, request_bytes, scripts
+from .base import SearchProvider
 
 
 def flickr_results(page, url, seen, timeout):
@@ -10,7 +11,7 @@ def flickr_results(page, url, seen, timeout):
     number = 1
     while True:
         address = url if number == 1 else f"{url}&page={number}"
-        page.goto(address, wait_until="domcontentloaded")
+        navigate(page, address)
         script = scripts(page)
         models, _ = decoder.raw_decode(script, script.index(marker) + len(marker))
         photos = models[0]["data"]["photos"]["data"]
@@ -33,7 +34,7 @@ def flickr_results(page, url, seen, timeout):
         number += 1
 
 
-class Flickr(Provider):
+class Flickr(SearchProvider):
     supports_links = True
 
     source_referer = True

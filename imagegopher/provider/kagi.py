@@ -1,4 +1,5 @@
-from ..backend.browser import Provider, preview_bytes
+from ..backend.browser import load_page, preview_bytes
+from .base import SearchProvider
 
 
 def kagi_results(page, seen):
@@ -22,6 +23,10 @@ def kagi_results(page, seen):
             return
 
 
-class Kagi(Provider):
+class Kagi(SearchProvider):
     source_referer = True
     results = staticmethod(kagi_results)
+
+    def open(self, page, url, seen, timeout):
+        load_page(page, url)
+        return self.results(page, seen)

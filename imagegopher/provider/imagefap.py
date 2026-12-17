@@ -1,14 +1,13 @@
 """ImageFap gallery listings for the shared Forums search."""
 from urllib.parse import quote, urlencode
 
+from ..backend.browser import navigate
 from . import IMAGEFAP, SITES, format_query
+from .base import ForumProvider
 
 
-class ImageFap:
-    supports_search = False
-    supports_forums = True
+class ImageFap(ForumProvider):
     supports_links = True
-    visible = False
     page_sizes = (10, 25, 50, 100, 150)
 
     def forum_pages(self, page, query, settings, emit):
@@ -19,7 +18,7 @@ class ImageFap:
         visited = set()
         while url not in visited:
             visited.add(url)
-            page.goto(url, wait_until="domcontentloaded")
+            navigate(page, url)
             page.locator('select[name="perpage"]').wait_for(state="attached")
             # Uploader links also use gal_title. Only gallery IDs go to Links.
             titles = page.locator('.gallerylist a.gal_title[href*="gallery.php?gid="]')

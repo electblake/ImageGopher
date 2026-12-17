@@ -1,13 +1,14 @@
 from itertools import count
 
-from ..backend.browser import Provider, request_bytes
+from ..backend.browser import request_bytes
 from ..backend.gallery_dl import Message, search_extractor
 from . import REDGIFS, SITES, format_query
+from .base import SearchProvider, ForumProvider
 
 
-class RedGIFs(Provider):
+class RedGIFs(SearchProvider, ForumProvider):
+    uses_browser_search = False
     supports_links = True
-    supports_forums = True
     source_referer = True
 
     def open(self, page, url, seen, timeout):

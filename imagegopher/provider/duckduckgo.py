@@ -1,6 +1,7 @@
 from urllib.parse import urlsplit
 
-from ..backend.browser import Provider, request_bytes
+from ..backend.browser import navigate, request_bytes, wait_for_host
+from .base import SearchProvider
 
 
 def duck_image_batch(response):
@@ -20,17 +21,26 @@ def duck_results(page, seen, timeout, batch):
         if "next" not in batch:
             return
         # The next link alone lacks the parameters added by the live results page.
+        wait_for_host(page, page.url)
         with page.expect_response(duck_image_batch, timeout=timeout) as following:
             page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
         batch = following.value.json()
 
 
-class DuckDuckGo(Provider):
+class DuckDuckGo(SearchProvider):
     visible = True
     source_referer = True
 
     def open(self, page, url, seen, timeout):
         # The first batch can arrive before DOMContentLoaded or after verification.
-        with page.expect_response(duck_image_batch, timeout=timeout) as first:
-            page.goto(url, wait_until="domcontentloaded")
-        return duck_results(page, seen, timeout, first.value.json())
+        batches = []
+
+        def capture(response):
+            if duck_image_batch(response):
+                batches.append(response)
+
+        page.on("response", capture)
+        navigate(page, url)
+        page.remove_listener("response", capture)
+        first = batches[0] if batches else page.wait_for_event("response", predicate=duck_image_batch, timeout=timeout)
+        return duck_results(page, seen, timeout, first.json())

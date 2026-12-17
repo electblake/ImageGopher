@@ -2,12 +2,13 @@
 import json
 from urllib.parse import parse_qs, urljoin, urlsplit
 
-from ..backend.browser import Provider, request_bytes
+from ..backend.browser import navigate, request_bytes
+from .base import SearchProvider
 
 
 def bing_results(page, url, seen, timeout):
     while True:
-        page.goto(url, wait_until="domcontentloaded")
+        navigate(page, url)
         # Only .isv tiles are search results. Nested grids promote related queries.
         grid = page.locator(".dgControl").first
         grid.wait_for(state="attached")
@@ -29,6 +30,6 @@ def bing_results(page, url, seen, timeout):
         url = urljoin(page.url, next_url)
 
 
-class Bing(Provider):
+class Bing(SearchProvider):
     source_referer = True
     open = staticmethod(bing_results)

@@ -2,23 +2,40 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from ..backend.browser import Provider, preview_bytes, scripts, tiles
+from ..backend.browser import CHALLENGE, preview_bytes, scripts, tiles, wait_for_host
+from .base import SearchProvider
 
 
 GRID = "[data-docid][data-lpage]:visible"
 
 
-def needs_verification(page):
-    location = urlsplit(page.url)
-    if location.path.startswith("/sorry/") or location.hostname == "consent.google.com":
-        return True
-    prompt = page.locator(
-        '#captcha-form:visible, #recaptcha:visible, iframe[src*="recaptcha/api2/anchor"]:visible, '
+def verification_url(url):
+    location = urlsplit(url)
+    return location.path.startswith("/sorry/") or location.hostname == "consent.google.com"
+
+
+def verification_prompt(page):
+    return page.locator(
+        '#recaptcha:visible, iframe[src*="recaptcha/api2/anchor"]:visible, '
         'form[action*="consent.google"]:visible, form[action*="consent/save"]:visible'
-    )
+    ).or_(page.locator(CHALLENGE).filter(visible=True)).first
+
+
+def needs_verification(page):
+    if verification_url(page.url):
+        return True
     grid = page.locator(GRID).first
-    grid.or_(prompt).first.wait_for(state="visible")
+    grid.or_(verification_prompt(page)).first.wait_for(state="visible")
     return not grid.is_visible()
+
+
+def wait_for_verification(page):
+    if verification_url(page.url):
+        page.wait_for_url(lambda url: not verification_url(url), wait_until="domcontentloaded", timeout=0)
+    # A reCAPTCHA widget can remain mounted beside an already usable grid.
+    grid = page.locator(GRID).first
+    page.locator("body").filter(has=verification_prompt(page), has_not=grid).wait_for(state="hidden", timeout=0)
+    grid.wait_for(state="visible")
 
 
 def google_results(page):
@@ -52,9 +69,10 @@ def google_results(page):
         yield (url, source, img.get_attribute("alt"), width, height), thumbnail
 
 
-class Google(Provider):
+class Google(SearchProvider):
     visible = True
 
     def open(self, page, url, seen, timeout):
+        wait_for_host(page, url)
         page.goto(url, wait_until="domcontentloaded")
         return google_results(page)

@@ -3,23 +3,36 @@ import unittest
 from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QCheckBox, QHeaderView, QMessageBox, QPushButton, QSpinBox, QTabBar, QToolButton
 
 from imagegopher.app import ProfileName, ProviderDialog, Window
-from imagegopher.backend.browser import open_browser, paced_results
+from imagegopher.backend.browser import open_browser, open_results, paced_results
 from imagegopher.library import library
-from imagegopher.provider import (BING, BUNKR, ENABLED, FAMOUSBOARD, GOOGLE, KAGI, LISTAL, PICTOA,
-                                  PORNGIFPIC, REDGIFS, SCROLLLER, SITES, VIPER, YANDEX)
+from imagegopher.provider import (AUTOMATIC, BING, BUNKR, ENABLED, EROME, FAMOUSBOARD, FORUM_ONLY,
+                                  GOOGLE, IMGUR, KAGI, LISTAL, PICTOA, PORNGIFPIC, REDGIFS,
+                                  SCROLLLER, SITES, TUMBLR, VIPER, WEB, YANDEX)
+from imagegopher.provider.base import BaseProvider, ForumProvider, SearchProvider
 from imagegopher.provider.google import google_results
 from imagegopher.provider.registry import PROVIDERS
 from imagegopher.worker import download, visit
 
 
 class ProviderTests(unittest.TestCase):
+    def test_registered_provider_capabilities(self):
+        searches = AUTOMATIC | {WEB}
+        forums = FORUM_ONLY | {VIPER, FAMOUSBOARD, EROME, IMGUR, REDGIFS, TUMBLR}
+        for name, provider in PROVIDERS.items():
+            with self.subTest(provider=name):
+                self.assertIsInstance(provider, BaseProvider)
+                self.assertEqual(provider.supports_search, name in searches)
+                self.assertEqual(provider.supports_forums, name in forums)
+                self.assertEqual(provider.supports_search, isinstance(provider, SearchProvider))
+                self.assertEqual(provider.supports_forums, isinstance(provider, ForumProvider))
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
@@ -633,8 +646,29 @@ class ProviderTests(unittest.TestCase):
             window.start(action="visit")
             settings = json.loads(process.write.call_args.args[0])["providers"]
         self.assertEqual(settings["kagi.com"], dict(timeout=45000, index_interval=250,
-                                                   download_interval=1000, quote_queries=True))
+                                                   download_interval=1000, quote_queries=True, chrome_verification=False))
         self.assertEqual(settings["www.google.com"]["index_interval"], 0)
+
+    def test_browser_verification_setting_and_dialog(self):
+        self.enterContext(patch("imagegopher.app.ROOT", self.root))
+        self.enterContext(patch("imagegopher.app.user_config_path", return_value=self.root))
+        window = Window()
+        self.addCleanup(window.close)
+        window.edit_provider("kagi.com")
+        verify, = [box for box in window.provider_tabs["kagi.com"].findChildren(QCheckBox)
+                   if box.text() == "Allow verification in Chrome"]
+        self.assertFalse(verify.isChecked())
+        verify.click()
+        self.assertTrue(window.provider_settings("kagi.com")["chrome_verification"])
+        process = Mock()
+        process.canReadLine.side_effect = [True, False, True, False]
+        process.readLine.side_effect = [b'["verification", 456, "kagi.com"]', b'["verified"]']
+        window.events(process)
+        self.assertTrue(window.verification.isVisible())
+        self.assertIn("kagi.com", window.verification.instruction.text())
+        self.assertEqual(window.verification.pid, 456)
+        window.events(process)
+        self.assertFalse(window.verification.isVisible())
 
     def test_google_verification_dialog_targets_search_browser_and_closes(self):
         window = Window(no_profile=True)
@@ -664,6 +698,7 @@ class ProviderTests(unittest.TestCase):
             page.url = "https://www.google.com/sorry/index"
             visit(self.root, db, [(GOOGLE, "red")], "red", 1, settings, total_limit=1500)
             emit.assert_any_call("google_verification", 456)
+            self.assertEqual(page.wait_for_url.call_args.kwargs, dict(wait_until="domcontentloaded", timeout=0))
             page.locator.return_value.first.wait_for.assert_called_once_with(state="visible")
             emit.assert_any_call("google_verified")
             emit.reset_mock()
@@ -692,6 +727,24 @@ class ProviderTests(unittest.TestCase):
             metadata, _ = next(google_results(page))
         self.assertEqual(metadata[0], "https://example.org/full")
         self.assertEqual(metadata[3:], (1350, 2000))
+
+    def test_kagi_and_web_load_before_returning_lazy_results(self):
+        url = "https://example.org/search"
+        settings = dict(timeout=5000, index_interval=0)
+        for name in (KAGI, WEB):
+            with self.subTest(provider=name):
+                provider = PROVIDERS[name]
+                page = Mock()
+                seen = set()
+                with patch.object(provider, "results", return_value=iter([])) as results:
+                    previews = open_results(page, provider, url, seen, settings)
+                    self.assertEqual(page.mock_calls, [
+                        call.set_default_timeout(5000),
+                        call.goto(url, wait_until="domcontentloaded"),
+                        call.wait_for_load_state("load"),
+                    ])
+                    results.assert_called_once_with(page, seen)
+                    self.assertEqual(list(previews), [])
 
     def test_pause_before_advancing_to_next_preview(self):
         page = Mock()
@@ -726,4 +779,6 @@ class ProviderTests(unittest.TestCase):
             get.return_value.body.return_value = b"GIF89a" + bytes(40)
             download(self.root, db, 1, [1, 2, 3], self.root, "{query}", settings, 3, 1, resolve_conflicts=True)
         self.assertEqual([call.kwargs["timeout"] for call in get.call_args_list], [5000, 8000, 5000])
+        self.assertEqual([request.kwargs["headers"].get("Referer") for request in get.call_args_list],
+                         ["https://example.org/", None, "https://example.org/"])
         sleep.assert_called_once_with(1.5)

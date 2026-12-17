@@ -17,8 +17,8 @@ from urllib.parse import urlsplit
 from .backend import browser
 from .library import library
 from .outputs import NameOptions, download_directory
-from .provider import AUTOMATIC, DIRECT_MP4, ENABLED, GOOGLE, STARTPAGE, WEB, YANDEX, target
-from .provider.google import GRID, needs_verification
+from .provider import AUTOMATIC, DIRECT_MP4, ENABLED, GOOGLE, SITES, STARTPAGE, WEB, YANDEX, target
+from .provider.google import needs_verification, wait_for_verification
 from .provider.registry import LINK_NAMES, LINK_SCANNERS, PROVIDERS, link_site
 from .provider.startpage import cooldown_seconds
 
@@ -67,8 +67,12 @@ def index(db, provider, site, limit, results, seen, collection, search):
 def visit(profile, db, jobs, query, limit, providers, total_limit):
     multiple = len(jobs) > 1
     automatic = multiple or jobs[0][0] in AUTOMATIC
-    needs_window = any(PROVIDERS[name].visible for name, _ in jobs)
+    needs_window = any(PROVIDERS[name].visible or name == WEB or
+                       providers[urlsplit(SITES[name]).hostname].get("chrome_verification")
+                       for name, _ in jobs)
     with browser.search_page(profile, automatic, needs_window) as page:
+        browser.PageSession(page, emit, interactive=needs_window, minimize=automatic)
+
         def document_response(response):
             if response.request.is_navigation_request() and response.frame == page.main_frame:
                 emit("document_status", response.status)
@@ -98,7 +102,7 @@ def visit(profile, db, jobs, query, limit, providers, total_limit):
             results = browser.open_results(page, adapter, url, seen, settings)
             if provider == GOOGLE and needs_verification(page):
                 emit("google_verification", browser.browser_pid(page))
-                page.locator(GRID).first.wait_for(state="visible")
+                wait_for_verification(page)
                 emit("google_verified")
             if not automatic:
                 emit("ready")
@@ -136,7 +140,8 @@ def next_download(pending, hosts, threads_per_host, busy, deadlines):
         job = queue[0]
         if hosts[job.host] >= threads_per_host or busy.intersection(job.intervals):
             continue
-        ready = max((deadlines.get(k, 0) for k in job.intervals), default=0)
+        ready = max(deadlines.get(("host", job.host), 0),
+                    max((deadlines.get(k, 0) for k in job.intervals), default=0))
         if ready <= now:
             queue.popleft()
             if not queue:
@@ -186,13 +191,18 @@ def run_downloads(db, jobs, state, threads, threads_per_host):
             # Wait on the thread lifetimes too, so a failed request surfaces immediately.
             done, _ = wait(workers.union(active), timeout=timeout, return_when=FIRST_COMPLETED)
             for future in done:
-                event = future.result()
+                event, cooldown = future.result()
                 job, inbox = active.pop(future)
                 idle.append(inbox)
                 hosts[job.host] -= 1
                 busy.difference_update(job.intervals)
                 for key, interval in job.intervals.items():
                     deadlines[key] = monotonic() + interval
+                if cooldown is not None:
+                    host, delay = cooldown
+                    key = ("host", host)
+                    deadlines[key] = max(deadlines.get(key, 0), monotonic() + delay)
+                    emit("log", f"{host} requested a {delay} second pause before further downloads.")
                 if event[0] == "saved":
                     db.execute("UPDATE images SET saved=? WHERE id=?", (event[2], job.key))
                     db.commit()
@@ -223,7 +233,8 @@ def download(profile, db, search, ids, folder, folder_format, providers, threads
             directory.mkdir(parents=True, exist_ok=True)
             directories.add(directory)
             emit("directory", str(directory))
-        headers = PROVIDERS[image["provider"]].headers(agent, image["source"])
+        provider = PROVIDERS[image["provider"]]
+        headers = browser.download_headers(agent, image["source"], source_referer=provider.source_referer)
         host = urlsplit(image["url"]).hostname
         wikimedia = host == "wikimedia.org" or host.endswith(".wikimedia.org")
         site = image["site"]
@@ -325,13 +336,17 @@ def scan_links(profile, links, providers):
             progress(force=True)
             emit("log", f"Scanning {target_url}")
             if page is None:
-                context = stack.enter_context(browser.browser_context(profile, headless=True))
+                interactive = any(providers[name].get("chrome_verification") for name, _ in scanners)
+                context = stack.enter_context(browser.browser_context(profile, headless=not interactive))
                 page = context.pages[0]
+                if interactive:
+                    browser.minimize_window(context, page)
+                browser.PageSession(page, emit, interactive=interactive)
             if scanner is None:
                 collect(browser.page_links(page, url))
             else:
                 settings = providers[name]
-                page.set_default_timeout(settings["timeout"])
+                browser.prepare_page(page, settings)
                 for address, discovered in scanner.pages(page, target_url, log, settings["index_interval"]):
                     collect(discovered)
                     pages += 1
@@ -345,13 +360,16 @@ def scan_links(profile, links, providers):
 
 
 def search_forums(profile, providers, query):
-    needs_window = any(PROVIDERS[name].visible for name in providers)
+    needs_window = any(PROVIDERS[name].visible or settings.get("chrome_verification")
+                       for name, settings in providers.items())
     seen = set()
     with browser.search_page(profile, automatic=True, needs_window=needs_window) as page:
+        browser.PageSession(page, emit, interactive=needs_window)
         for name, settings in providers.items():
             emit("log", f"Searching {name}")
-            page.set_default_timeout(settings["timeout"])
-            for number, entries in enumerate(PROVIDERS[name].forum_pages(page, query, settings, emit), 1):
+            provider = PROVIDERS[name]
+            browser.prepare_page(page, settings)
+            for number, entries in enumerate(provider.forum_pages(page, query, settings, emit), 1):
                 batch = {url: title for url, title in entries if url not in seen}
                 seen.update(batch)
                 emit("forums", list(batch.items()))

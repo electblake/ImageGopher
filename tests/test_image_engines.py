@@ -59,7 +59,7 @@ class ImageEngineTests(unittest.TestCase):
         self.startpage_search([("/last", 302)], [5000, 5000, 5000, 17_000])
 
     def test_startpage_repeated_429(self):
-        with patch("imagegopher.provider.startpage.time", return_value=0):
+        with patch("imagegopher.backend.browser.time", return_value=0):
             self.startpage_search([("/", 429), ("/sp/search", 429), ("/first", 429)],
                                   [60_000, 5000, 90_000, 5000, 5000, 25_000])
 

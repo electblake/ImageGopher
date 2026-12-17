@@ -36,6 +36,7 @@ class FlickrTests(unittest.TestCase):
         self.settings = {"www.flickr.com": dict(timeout=8000, index_interval=0, download_interval=500, quote_queries=True)}
         self.site, self.url = target(FLICKR, "flowers", self.settings)
         self.page = Mock(url=self.url)
+        self.page.locator.return_value.filter.return_value.first.is_visible.return_value = False
         self.browser.return_value.__enter__.return_value.pages = [self.page]
 
     def test_paged_index_and_download(self):

@@ -3,13 +3,12 @@ from urllib.parse import urlencode, urljoin
 
 from ..backend.gallery_dl import Message, search_extractor
 from . import REDDIT, SITES, format_query
+from .base import ForumProvider
 
 
-class Reddit:
-    supports_search = False
-    supports_forums = True
+class Reddit(ForumProvider):
+    uses_browser_search = False
     supports_links = True
-    visible = False
 
     def forum_pages(self, page, query, settings, emit):
         params = dict(q=format_query(query, settings), type="link", restrict_sr="0")

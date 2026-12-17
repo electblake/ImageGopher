@@ -1,11 +1,11 @@
 from urllib.parse import urlencode
 
+from ..backend.browser import navigate
 from . import BELLAZON, SITES, format_query
+from .base import ForumProvider
 
 
-class Bellazon:
-    supports_search = False
-    supports_forums = True
+class Bellazon(ForumProvider):
     supports_links = True
     visible = True
 
@@ -13,7 +13,7 @@ class Bellazon:
         params = dict(q=format_query(query, settings), type="forums_topic", search_in="titles")
         url = SITES[BELLAZON] + "search/?" + urlencode(params)
         while True:
-            page.goto(url, wait_until="domcontentloaded")
+            navigate(page, url)
             page.locator("#ipsLayout__main").wait_for(state="attached")
             topics = page.locator('.ipsStreamItem a.ipsLinkPanel[href*="/main/topic/"]')
             yield topics.evaluate_all("links => links.map(a => [a.origin + a.pathname, a.textContent.trim()])")

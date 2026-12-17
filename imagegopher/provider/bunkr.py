@@ -1,11 +1,11 @@
 from urllib.parse import urlencode
 
+from ..backend.browser import navigate
 from . import format_query
+from .base import ForumProvider
 
 
-class Bunkr:
-    supports_search = False
-    supports_forums = True
+class Bunkr(ForumProvider):
     supports_links = True
     visible = True
 
@@ -13,7 +13,7 @@ class Bunkr:
         # Bunkr hosts its public album index on a separate domain.
         url = "https://balbums.st/?" + urlencode({"search": format_query(query, settings)})
         while True:
-            page.goto(url, wait_until="domcontentloaded")
+            navigate(page, url)
             page.locator("#searchInput").wait_for(state="attached")
             albums = page.locator('a[href*="/a/"]:has(h3)')
             yield albums.evaluate_all("links => links.map(a => [a.href, a.querySelector('h3').textContent.trim()])")

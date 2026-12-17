@@ -17,16 +17,17 @@ class DuckDuckGoTests(unittest.TestCase):
         self.browser = self.enterContext(patch("imagegopher.backend.browser.browser_context"))
         self.emit = self.enterContext(patch("imagegopher.worker.emit"))
         self.page = MagicMock(url="https://duckduckgo.com/?q=flowers")
+        self.page.locator.return_value.filter.return_value.first.is_visible.return_value = False
         self.browser.return_value.__enter__.return_value.pages = [self.page]
 
     def test_automatic_index_waits_for_results_and_pages_to_limit(self):
         page = self.page
-        first, following = MagicMock(), MagicMock()
-        page.expect_response.side_effect = [first, following]
+        first = page.wait_for_event.return_value
+        following = page.expect_response.return_value
         flower = dict(image="https://cdn.example/flower.jpg", url="https://example.org/post",
                       title="Flower", width=1600, height=900, thumbnail="https://example.org/thumb")
         second = dict(flower, image="https://cdn.example/rose.jpg", thumbnail="https://example.org/rose")
-        first.__enter__.return_value.value.json.return_value = {"results": [flower], "next": "/i.js?s=1"}
+        first.json.return_value = {"results": [flower], "next": "/i.js?s=1"}
         batch = {"results": [flower, second], "next": "/i.js?s=3"}
         following.__enter__.return_value.value.json.return_value = batch
         responses = [Mock(), Mock()]

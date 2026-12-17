@@ -1,12 +1,14 @@
 from PySide6.QtCore import QBuffer, QIODevice, Qt
 from PySide6.QtGui import QImage
 
-from ..backend.browser import Provider, request_bytes
+from ..backend.browser import request_bytes
 from ..backend.gallery_dl import Message, search_extractor
 from . import PORNGIFPIC, SITES
+from .base import SearchProvider
 
 
-class PornGIFPic(Provider):
+class PornGIFPic(SearchProvider):
+    uses_browser_search = False
     supports_links = True
     source_referer = True
 

@@ -1,12 +1,10 @@
 """Startpage Images searches through the site's session-bound forms."""
 import json
-from email.utils import parsedate_to_datetime
-from math import ceil
-from time import time
 from urllib.parse import urljoin, urlsplit
 
 from . import SITES, STARTPAGE
-from ..backend.browser import Provider, request_bytes
+from ..backend.browser import check_challenge, request_bytes, retry_after_seconds, wait_for_host
+from .base import SearchProvider
 
 PAGE_INTERVAL_MS = 5_000
 BLOCK_PAGE_SECONDS = 60
@@ -19,9 +17,7 @@ def cooldown_seconds(response):
     while True:
         retry = response.headers.get("retry-after")
         if retry is not None:
-            if retry.isdigit():
-                return int(retry)
-            return max(0, ceil(parsedate_to_datetime(retry).timestamp() - time()))
+            return retry_after_seconds(retry)
         previous = response.request.redirected_from
         if previous is None:
             return BLOCK_PAGE_SECONDS
@@ -30,12 +26,13 @@ def cooldown_seconds(response):
 
 def navigate(page, action):
     page.wait_for_timeout(PAGE_INTERVAL_MS)
+    wait_for_host(page, page.url)
     with page.expect_navigation(wait_until="domcontentloaded") as navigation:
         action()
     return navigation.value
 
 
-class Startpage(Provider):
+class Startpage(SearchProvider):
     visible = True
     source_referer = True
 
@@ -46,20 +43,24 @@ class Startpage(Provider):
             page.wait_for_timeout(delay * 1000)
 
     def search(self, page, query, seen, timeout):
+        wait_for_host(page, SITES[STARTPAGE])
         delay = cooldown_seconds(page.goto(SITES[STARTPAGE], wait_until="domcontentloaded"))
         if delay is not None:
             return delay
+        check_challenge(page)
         field = page.locator("#q")
         field.fill(query)
         delay = cooldown_seconds(navigate(page, lambda: field.press("Enter")))
         if delay is not None:
             return delay
+        check_challenge(page)
         response = navigate(page, page.get_by_test_id("Images").click)
 
         marker = "React.createElement(UIStartpage.AppSerpImages, "
         while True:
             if (delay := cooldown_seconds(response)) is not None:
                 return delay
+            check_challenge(page)
             script = page.locator(f'xpath=//script[contains(., "{marker}")]')
             script.wait_for(state="attached")
             state, _ = json.JSONDecoder().raw_decode(script.text_content().split(marker, 1)[1])

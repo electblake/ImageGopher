@@ -1,19 +1,18 @@
 """Phun's XenForo thread search."""
+from ..backend.browser import check_challenge, navigate, wait_for_host
 from . import PHUN, SITES, format_query
+from .base import ForumProvider
 
 
-class Phun:
-    supports_search = False
-    supports_forums = True
-    supports_links = False
-    visible = False
-
+class Phun(ForumProvider):
     def forum_pages(self, page, query, settings, emit):
-        page.goto(SITES[PHUN], wait_until="domcontentloaded")
+        navigate(page, SITES[PHUN])
         form = page.locator('form.xenForm[action$="search/search"]')
         form.locator('[name="keywords"]').fill(format_query(query, settings))
         form.locator('[name="title_only"]').check()
+        wait_for_host(page, page.url)
         form.locator('input[type="submit"]').click()
+        check_challenge(page)
 
         # XenForo reports an empty search on the form without navigating.
         results = page.locator(".searchResults")
@@ -27,4 +26,4 @@ class Phun:
             url = following.evaluate("a => a.href")
             if settings["index_interval"]:
                 page.wait_for_timeout(settings["index_interval"])
-            page.goto(url, wait_until="domcontentloaded")
+            navigate(page, url)

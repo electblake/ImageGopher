@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added **Allow verification in Chrome** to browser providers that normally run in the background. Enable it to bring Chrome forward and complete a verification prompt during a search.
+
+### Changed
+
+- Applied server-requested `Retry-After` delays to subsequent browser requests and direct downloads on the affected host. Other hosts can continue downloading.
+
+### Fixed
+
+- Fixed Google Images and Yandex searches timing out while you complete verification in Chrome.
+- Fixed DuckDuckGo Images searches missing results that arrived during verification.
+
 ## [0.8.0] - 2026-12-16
 
 ### Added

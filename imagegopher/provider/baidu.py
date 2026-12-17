@@ -4,10 +4,11 @@ from collections import deque
 from contextlib import ExitStack
 from urllib.parse import urlsplit
 
-from ..backend.browser import Provider, request_bytes
+from ..backend.browser import navigate, request_bytes, wait_for_host
+from .base import SearchProvider
 
 
-class Baidu(Provider):
+class Baidu(SearchProvider):
     source_referer = True
 
     def open(self, page, url, seen, timeout):
@@ -24,7 +25,7 @@ class Baidu(Provider):
         with ExitStack() as stack:
             page.on("response", capture)
             stack.callback(page.remove_listener, "response", capture)
-            page.goto(url, wait_until="domcontentloaded")
+            navigate(page, url)
             data = json.loads(page.locator("#image-search-data").text_content())["data"]
             while True:
                 for image in data["images"]:
@@ -35,6 +36,7 @@ class Baidu(Provider):
                     yield metadata, request_bytes(page, image["thumburl"], timeout)
                 if not data["hasMore"]:
                     return
+                wait_for_host(page, url)
                 if not batches:
                     with page.expect_response(is_batch):
                         page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
