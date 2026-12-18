@@ -111,3 +111,35 @@ class PartialScanTests(unittest.TestCase):
         self.assertEqual(row["operation"], "Scan")
         self.assertEqual(json.loads(row["urls"]), urls)
         self.assertEqual(self.tab.selected(), urls)
+
+    def test_auto_download_queues_retained_links_after_scan_failure(self):
+        self.tab.auto_download.setChecked(True)
+        url = "https://example.org/image.jpg"
+        self.deliver("scan_links_batch", [url])
+        with patch.object(self.window, "start") as start:
+            self.window.worker_finished(1)
+            self.assertEqual(start.call_args.kwargs["links"], [url])
+        self.assertEqual(self.window.db.execute("SELECT operation FROM scans").fetchone()[0], "Partial")
+
+    def test_stopping_scan_does_not_start_downloads(self):
+        self.tab.auto_download.setChecked(True)
+        self.deliver("scan_links_batch", ["https://example.org/image.jpg"])
+        self.window.stopping = True
+        with patch.object(self.window, "start") as start:
+            self.window.worker_finished(1)
+            start.assert_not_called()
+        self.assertTrue(self.tab.download.isEnabled())
+
+    def test_many_unlisted_hosts_and_one_disabled_provider_do_not_block_batch(self):
+        self.window.add_site("www.flickr.com")
+        self.tab.auto_download.setChecked(True)
+        hosts = [f"img{i}.example.org" for i in range(196)]
+        urls = [f"https://{hosts[i % len(hosts)]}/{i}" for i in range(2492)]
+        self.deliver("scan_links_batch", urls + ["https://www.flickr.com/photos/example/12345/"])
+        self.deliver("unlisted_hosts", hosts)
+        self.deliver("scanned")
+        with patch.object(self.window, "start") as start:
+            self.window.worker_finished(0)
+            self.assertEqual(start.call_args.kwargs["links"], urls)
+        self.assertEqual(self.tab.results.rowCount(), 2493)
+        self.assertLess(len(self.window.status.text()), 100)

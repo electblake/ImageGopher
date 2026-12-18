@@ -1653,7 +1653,8 @@ class Window(QMainWindow):
         self.links.provider_warning.setVisible(bool(sites))
         if sites:
             self.links.provider_message.setText(
-                f"⚠ These links match providers that are missing or disabled: {', '.join(sites)}.")
+                f"Downloads skip links from missing or disabled providers: {', '.join(sites)}. "
+                "Other selected links will still download.")
         else:
             self.links.auto_enable.setChecked(False)
 
@@ -1686,7 +1687,6 @@ class Window(QMainWindow):
 
     def start_scan_links(self, links):
         self.done = ""
-        self.unlisted_hosts = []
         self.link_scan_id = None
         self.links.show_scanned([])
         self.status.setText(f"Scanning {len(links)} URLs…")
@@ -1700,10 +1700,16 @@ class Window(QMainWindow):
         self.start(action="check_links", links=links)
 
     def start_download_links(self, links):
-        if self.disabled_link_sites(links):
+        selected = len(links)
+        disabled = set(self.disabled_link_sites(links))
+        if disabled:
             self.show_link_provider_warning()
-            self.status.setText("Enable the missing providers or deselect their links to download.")
-            return
+            links = [url for url in links if link_site(QUrl(url).host()) not in disabled]
+            self.log(f"Skipped {selected - len(links)} of {selected} selected links. "
+                     f"Missing or disabled providers: {', '.join(sorted(disabled))}")
+            if not links:
+                self.status.setText("All selected links have missing or disabled providers.")
+                return
         self.done = ""
         self.total = len(links)
         self.status.setText(f"Downloading links 0 / {self.total}")
@@ -1861,8 +1867,7 @@ class Window(QMainWindow):
                 self.links.append_scanned(data[0])
                 self.record_scan_progress(kind)
             elif kind == "unlisted_hosts":
-                self.unlisted_hosts = data[0]
-                self.log("Links without provider settings: " + ", ".join(self.unlisted_hosts))
+                self.log("Links without provider settings: " + ", ".join(data[0]))
             elif kind == "scanned":
                 self.progress.setValue(self.progress.maximum())
                 self.progress_text.setText(self.links.summary.text())
@@ -2050,12 +2055,11 @@ class Window(QMainWindow):
         elapsed = monotonic() - self.job_started
         logger.log(logging.ERROR if code and not self.stopping else logging.INFO,
                    "[%s] Finished - elapsed=%.3fs exit=%d - %s", self.action, elapsed, code, self.status.text())
-        if self.action == "scan_links" and not self.stopping and code == 0 and self.links.auto_download.isChecked():
-            if self.unlisted_hosts:
-                self.status.setText("Review links before downloading. No provider settings for "
-                                    + ", ".join(self.unlisted_hosts))
-            else:
+        if self.action == "scan_links" and not self.stopping and self.links.auto_download.isChecked():
+            if self.links.download.isEnabled():
                 self.links.download.click()
+            elif self.links.urls and not self.links.has_folder:
+                self.status.setText("Choose a download folder, then click Download.")
 
     def closeEvent(self, event):
         if self.temporary_profile is None:

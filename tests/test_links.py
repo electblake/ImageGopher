@@ -84,7 +84,7 @@ class LinksTests(unittest.TestCase):
             self.assertEqual(scan_links(self.root, ["https://example.org/page"], {}), [profile])
             folders.assert_not_called()
 
-    def test_unlisted_extractor_requires_manual_download(self):
+    def test_unlisted_extractor_notice_does_not_block_auto_download(self):
         window = Window(no_profile=True)
         self.addCleanup(window.close)
         window.path.setText(str(self.root))
@@ -93,10 +93,12 @@ class LinksTests(unittest.TestCase):
         tab.input.setPlainText(url)
         tab.auto_download.click()
         tab.scan.click()
-        self.assertTrue(window.process.waitForFinished(15000))
-        self.assertEqual(window.action, "scan_links")
+        with patch.object(window, "start") as start:
+            self.assertTrue(window.process.waitForFinished(15000))
+            self.assertEqual(start.call_args.kwargs["action"], "download_links")
+            self.assertEqual(start.call_args.kwargs["links"], [url])
         self.assertEqual(tab.selected(), [url])
-        self.assertIn("imx.to", window.status.text())
+        self.assertIn("imx.to", window.output.toPlainText())
         self.assertTrue(tab.download.isEnabled())
 
     def test_empty_listing_has_no_downloadable_rows(self):
@@ -519,6 +521,24 @@ class LinksTests(unittest.TestCase):
         self.assertCountEqual(requests, ["/images/first.gif", "/images/second.gif"])
         for name in ("first.gif", "second.gif"):
             self.assertEqual((self.root / "127.0.0.1/Scanned" / name).read_bytes(), body)
+
+    def test_manual_download_skips_disabled_provider_and_saves_other_links(self):
+        base, requests, body = self.image_server()
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        window.path.setText(str(self.root))
+        window.folder_format.setText("{site}")
+        window.add_site("www.flickr.com")
+        tab = window.links
+        tab.show_scanned(["https://www.flickr.com/photos/example/12345/", base + "/local.gif"])
+        tab.download.click()
+        self.assertEqual(window.total, 1)
+        self.assertTrue(window.process.waitForFinished(15000))
+        self.assertEqual(requests, ["/images/local.gif"])
+        self.assertEqual((self.root / "127.0.0.1/local.gif").read_bytes(), body)
+        self.assertEqual(window.added_sites["www.flickr.com"].host.checkState(), Qt.Unchecked)
+        self.assertIn("Skipped 1 of 2 selected links", window.output.toPlainText())
+        self.assertFalse(window.busy)
 
     def test_check_and_download_without_profile_or_search_history(self):
         base, requests, body = self.image_server()
