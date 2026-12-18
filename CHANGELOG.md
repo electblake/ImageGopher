@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-17
+
+### Fixed
+
+- Fixed **Links** stopping an entire download batch when a provider was missing or disabled. Only links from those providers are skipped.
+- Fixed automatic downloads pausing for supported hosts without provider settings. The notice now appears in **Activity**.
+- Fixed **Automatically download after scan** ignoring results collected before a scan failed. Clicking **Stop** still cancels automatic downloads.
+
 ## [0.9.0] - 2026-12-17
 
 ### Added
