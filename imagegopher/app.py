@@ -32,6 +32,7 @@ import qt_themes
 from superqt import QRangeSlider
 from tqdm import tqdm
 
+from .about import AboutDialog
 from .backend.yt_dlp import video_providers
 from .library import ROOT, library
 from .links import ForumsTab, LinksTab
@@ -599,7 +600,9 @@ class Window(QMainWindow):
         self.resize(1350, 960)
         self.view_menu = self.menuBar().addMenu("&View")
         self.updates = UpdateDialog(self)
-        self.menuBar().addMenu("&Help").addAction("Check for updates...", self.updates.open)
+        help_menu = self.menuBar().addMenu("&Help")
+        help_menu.addAction("Check for updates...", self.updates.open)
+        help_menu.addAction("About", self.show_about)
         self.themes()
         self.tabs = QTabWidget()
         self.tabs.setMovable(True)
@@ -728,6 +731,11 @@ class Window(QMainWindow):
         self.controls(False)
         if not no_profile and self.settings.contains("geometry"):
             self.restoreGeometry(self.settings.value("geometry"))
+
+    def show_about(self):
+        dialog = AboutDialog(self)
+        dialog.exec()
+        dialog.deleteLater()
 
     def themes(self):
         app = QApplication.instance()
