@@ -136,7 +136,6 @@ class PartialScanTests(unittest.TestCase):
         hosts = [f"img{i}.example.org" for i in range(196)]
         urls = [f"https://{hosts[i % len(hosts)]}/{i}" for i in range(2492)]
         self.deliver("scan_links_batch", urls + ["https://www.flickr.com/photos/example/12345/"])
-        self.deliver("unlisted_hosts", hosts)
         self.deliver("scanned")
         with patch.object(self.window, "start") as start:
             self.window.worker_finished(0)

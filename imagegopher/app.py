@@ -684,7 +684,6 @@ class Window(QMainWindow):
         self.statusBar().addPermanentWidget(self.cancel)
         self.image_providers()
         self.links.input.textChanged.connect(self.detect_link_providers)
-        self.links.enable_providers.clicked.connect(self.enable_link_providers)
         self.history_panel()
         self.setup_query_history()
         self.downloads_panel()
@@ -959,6 +958,7 @@ class Window(QMainWindow):
             tab.show_checked(json.loads(scan["supported"]))
         else:
             tab.show_scanned(urls)
+        self.detect_link_providers()
         self.status.setText(tab.summary.text())
 
     def delete_scan(self, key):
@@ -1095,7 +1095,13 @@ class Window(QMainWindow):
         self.providers_dock = QDockWidget("Providers", self)
         panel = QWidget()
         layout = QVBoxLayout(panel)
+        self.feature_filter = QComboBox()
+        self.feature_filter.setPlaceholderText("Filter by supported feature")
+        self.feature_filter.addItems(["All features", "Search", "Links", "Forums", "Video"])
+        self.feature_filter.currentIndexChanged.connect(self.filter_sites)
+        layout.addWidget(self.feature_filter)
         self.sites = ProviderTable(["Site", "Last", "Supports"])
+        self.sites.model().layoutChanged.connect(self.filter_sites)
         header = self.sites.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.Interactive)
         supports_width = header.sectionSizeHint(2)
@@ -1108,6 +1114,10 @@ class Window(QMainWindow):
         self.sites.cellDoubleClicked.connect(
             lambda row, column: self.edit_provider(self.sites.item(row, 0).data(Qt.UserRole)))
         layout.addWidget(self.sites)
+        self.auto_enable = QCheckBox("Automatically enable providers")
+        self.auto_enable.setChecked(self.settings.value("providers/auto_enable_links", False, type=bool))
+        self.auto_enable.toggled.connect(self.set_auto_enable)
+        layout.addWidget(self.auto_enable)
         self.manage_providers = button("Manage Providers", self.show_providers)
         layout.addWidget(self.manage_providers)
         self.providers_dock.setWidget(panel)
@@ -1124,6 +1134,15 @@ class Window(QMainWindow):
         self.usage_timer = QTimer(self)
         self.usage_timer.timeout.connect(self.refresh_last_used)
         self.usage_timer.start(60000)
+
+    def filter_sites(self):
+        if self.feature_filter.currentIndex() == 0:
+            self.feature_filter.setCurrentIndex(-1)
+            return
+        feature = self.feature_filter.currentText()
+        for row in range(self.sites.rowCount()):
+            workflows = self.sites.item(row, 2).data(Qt.UserRole)
+            self.sites.setRowHidden(row, bool(feature) and feature not in workflows)
 
     def refresh_last_used(self):
         for site in self.added_sites:
@@ -1264,8 +1283,6 @@ class Window(QMainWindow):
     def save_sites(self):
         self.settings.setValue("providers/added", json.dumps(list(self.added_sites)))
         self.refresh_providers()
-        if not self.links.provider_warning.isHidden():
-            self.show_link_provider_warning()
 
     def insert_site(self, site):
         host = ProviderItem(site.removeprefix("www."))
@@ -1279,15 +1296,16 @@ class Window(QMainWindow):
         self.update_last_used_cell(site)
         if self.sites.horizontalHeader().sortIndicatorSection() != -1:
             self.sites.apply_sort()
-        self.sites.setCurrentItem(host)
+        elif self.feature_filter.currentIndex() != -1:
+            self.filter_sites()
+        if not self.sites.isRowHidden(host.row()):
+            self.sites.setCurrentItem(host)
 
     def toggle_site(self, item):
         if item.column() != 0:
             return
         site = item.data(Qt.UserRole)
         self.settings.setValue("enabled/" + site, item.checkState() == Qt.Checked)
-        if not self.links.provider_warning.isHidden():
-            self.show_link_provider_warning()
         if PROVIDERS[self.catalog[site][0]].supports_search:
             self.refresh_providers()
         if PROVIDERS[self.catalog[site][0]].supports_forums:
@@ -1362,7 +1380,7 @@ class Window(QMainWindow):
         for widget in (self.provider, self.query, self.limit, self.total_limit, self.history, self.choose, self.path,
                        self.folder_format,
                        self.resolve_conflicts, self.replace_spaces, self.space_replacement, self.remove_non_alphanumeric,
-                       self.sites, self.manage_providers, self.profiles.widget(), self.clear,
+                       self.sites, self.auto_enable, self.manage_providers, self.profiles.widget(), self.clear,
                        self.history_dock.widget()):
             widget.setEnabled(not busy)
         self.update_history_load()
@@ -1650,27 +1668,13 @@ class Window(QMainWindow):
         return [site for site in self.catalog if site in sites
                 and (site not in self.added_sites or self.added_sites[site].host.checkState() != Qt.Checked)]
 
+    def set_auto_enable(self, checked):
+        self.settings.setValue("providers/auto_enable_links", checked)
+        self.detect_link_providers()
+
     def detect_link_providers(self):
-        if self.settings.value("providers/auto_enable_links", False, type=bool):
-            self.enable_link_providers()
-        else:
-            self.show_link_provider_warning()
-
-    def show_link_provider_warning(self):
-        sites = self.missing_link_providers()
-        self.links.provider_warning.setVisible(bool(sites))
-        if sites:
-            self.links.provider_message.setText(
-                f"Downloads skip links from missing or disabled providers: {', '.join(sites)}. "
-                "Other selected links will still download.")
-        else:
-            self.links.auto_enable.setChecked(False)
-
-    def enable_link_providers(self):
-        if self.links.auto_enable.isChecked():
-            self.settings.setValue("providers/auto_enable_links", True)
-        self.links.provider_warning.hide()
-        self.links.auto_enable.setChecked(False)
+        if not self.auto_enable.isChecked():
+            return
         for site in self.missing_link_providers():
             if site not in self.added_sites:
                 self.add_site(site)
@@ -1708,15 +1712,10 @@ class Window(QMainWindow):
         self.start(action="check_links", links=links)
 
     def start_download_links(self, links):
-        selected = len(links)
         disabled = set(self.disabled_link_sites(links))
         if disabled:
-            self.show_link_provider_warning()
             links = [url for url in links if link_site(QUrl(url).host()) not in disabled]
-            self.log(f"Skipped {selected - len(links)} of {selected} selected links. "
-                     f"Missing or disabled providers: {', '.join(sorted(disabled))}")
             if not links:
-                self.status.setText("All selected links have missing or disabled providers.")
                 return
         self.done = ""
         self.total = len(links)
@@ -1874,8 +1873,6 @@ class Window(QMainWindow):
             elif kind == "scan_links_batch":
                 self.links.append_scanned(data[0])
                 self.record_scan_progress(kind)
-            elif kind == "unlisted_hosts":
-                self.log("Links without provider settings: " + ", ".join(data[0]))
             elif kind == "scanned":
                 self.progress.setValue(self.progress.maximum())
                 self.progress_text.setText(self.links.summary.text())

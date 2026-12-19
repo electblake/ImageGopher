@@ -61,7 +61,7 @@ class PinterestTests(unittest.TestCase):
         board = "https://ca.pinterest.com/artist/summer/"
         window.links.input.setPlainText(board + "\n" + pin)
         self.assertEqual(window.missing_link_providers(), ["pinterest.com"])
-        window.links.enable_providers.click()
+        window.auto_enable.click()
         self.assertNotIn("pinterest.com", window.selected_hosts())
         self.assertEqual(window.provider.findData("pinterest.com"), -1)
         self.assertNotIn(PINTEREST, AUTOMATIC)

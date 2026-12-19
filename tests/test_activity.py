@@ -168,7 +168,7 @@ class ActivityTests(unittest.TestCase):
         w.path.setText(str(w.root))
         url = "https://www.deviantart.com/example/gallery"
         w.links.input.setPlainText(url)
-        w.enable_link_providers()
+        w.auto_enable.click()
         clock = self.enterContext(patch("imagegopher.app.monotonic", return_value=100))
         w.start_download_links([url])
         self.event("link_start", 1, url)
@@ -247,7 +247,7 @@ class ActivityTests(unittest.TestCase):
         w.path.setText(str(w.root))
         links = ["https://www.imagefap.com/gallery.php?gid=1", "https://www.imagefap.com/gallery.php?gid=2"]
         w.links.input.setPlainText(links[0])
-        w.enable_link_providers()
+        w.auto_enable.click()
         w.start_download_links(links)
         self.event("link_start", 1, links[0])
         self.event("file_saved", "first.jpg")

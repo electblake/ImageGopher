@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added a filter to the **Providers** panel for Search, Links, Forums, and Video. Filtering the list leaves enabled providers unchanged.
+
+### Changed
+
+- Moved **Automatically enable providers** to the **Providers** panel. The setting is off by default and persists across sessions.
+- Removed provider prompts and notices from **Links**. Downloads silently skip links that require a missing or disabled provider.
+
+### Fixed
+
+- Fixed searches stopping when a thumbnail returned HTTP 404. ImageGopher skips that result and continues with the remaining results and providers.
+- Fixed automatic provider detection missing links found only in saved scan or check results when loading history.
+
 ## [0.10.0] - 2026-12-17
 
 ### Added

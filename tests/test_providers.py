@@ -73,6 +73,36 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(list(window.added_sites), original)
         self.assertEqual(json.loads(window.settings.values["providers/added"]), original)
 
+    def test_provider_feature_filter(self):
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        combo = window.feature_filter
+        table = window.sites
+
+        def visible():
+            return {site for site, row in window.added_sites.items()
+                    if not table.isRowHidden(row.host.row())}
+
+        window.add_site("viper.to")
+        window.added_sites["kagi.com"].host.setCheckState(Qt.Checked)
+        self.assertEqual(combo.currentIndex(), -1)
+        self.assertEqual(visible(), {"kagi.com", "viper.to"})
+        combo.setCurrentText("Forums")
+        window.add_site("www.flickr.com")
+        self.assertEqual(visible(), {"viper.to"})
+        table.horizontalHeader().setSortIndicator(0, Qt.DescendingOrder)
+        self.assertEqual(visible(), {"viper.to"})
+        combo.setCurrentText("Links")
+        self.assertEqual(visible(), {"viper.to", "www.flickr.com"})
+        combo.setCurrentText("Search")
+        self.assertEqual(visible(), {"kagi.com", "www.flickr.com"})
+        combo.setCurrentText("Video")
+        self.assertEqual(visible(), {"www.flickr.com"})
+        self.assertIn("kagi.com", window.enabled)
+        combo.setCurrentText("All features")
+        self.assertEqual(combo.currentIndex(), -1)
+        self.assertEqual(visible(), set(window.added_sites))
+
     def test_manage_sort_preserves_filter_and_actions(self):
         window = Window(no_profile=True)
         self.addCleanup(window.close)
@@ -231,8 +261,8 @@ class ProviderTests(unittest.TestCase):
         with patch.object(window, "process") as process:
             window.links.download.click()
             process.start.assert_not_called()
-            self.assertIn(site, window.links.provider_message.text())
-            window.links.enable_providers.click()
+            self.assertNotIn(site, window.added_sites)
+            window.auto_enable.click()
             self.assertIn(site, window.selected_hosts())
             window.settings.setValue(f"providers/{site}/timeout", 14500)
             window.settings.setValue(f"providers/{site}/download_interval", 750)
@@ -246,47 +276,47 @@ class ProviderTests(unittest.TestCase):
             self.assertEqual(job["providers"][site]["download_interval"], 750)
             window.worker_finished(0)
 
-    def test_link_warning_combines_new_and_disabled_providers(self):
+    def test_auto_enable_detects_providers_in_restored_results(self):
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        window.auto_enable.click()
+        urls = ["https://www.flickr.com/photos/example/12345/"]
+        key = window.db.execute("""
+            INSERT INTO scans(capability, operation, query, inputs, urls)
+            VALUES('Links', 'Scan', '', ?, ?)
+        """, (json.dumps(["https://example.org/thread"]), json.dumps(urls))).lastrowid
+        window.load_scan(key)
+        self.assertIn("www.flickr.com", window.selected_hosts())
+
+    def test_auto_enable_below_provider_list_defaults_off(self):
         window = Window(no_profile=True)
         self.addCleanup(window.close)
         tab = window.links
         window.add_site("viper.to")
         tab.input.setPlainText("https://www.google.com/images\nhttps://viper.to.example.org/")
-        self.assertTrue(tab.provider_warning.isHidden())
+        layout = window.providers_dock.widget().layout()
+        self.assertIs(layout.itemAt(layout.indexOf(window.sites) + 1).widget(), window.auto_enable)
+        self.assertEqual(window.auto_enable.text(), "Automatically enable providers")
+        self.assertFalse(window.auto_enable.isChecked())
         tab.input.appendPlainText("https://viper.to/threads/123\nhttps://flickr.com/photos/user/")
-        self.assertFalse(tab.provider_warning.isHidden())
-        self.assertIn("viper.to", tab.provider_message.text())
-        self.assertIn("www.flickr.com", tab.provider_message.text())
         self.assertNotIn("www.flickr.com", window.added_sites)
         self.assertEqual(window.added_sites["viper.to"].host.checkState(), Qt.Unchecked)
-        tab.enable_providers.click()
-        self.assertTrue(tab.provider_warning.isHidden())
+        window.auto_enable.click()
         self.assertEqual(window.sites.rowCount(), 3)
         self.assertEqual(window.added_sites["viper.to"].host.checkState(), Qt.Checked)
         self.assertIn("www.flickr.com", window.selected_hosts())
-        tab.input.appendPlainText("https://viper.to/threads/456")
-        self.assertTrue(tab.provider_warning.isHidden())
+        window.auto_enable.click()
         window.remove_site("viper.to")
         tab.input.appendPlainText("https://viper.to/threads/789")
-        self.assertFalse(tab.provider_warning.isHidden())
+        self.assertNotIn("viper.to", window.added_sites)
 
-    def test_remember_link_providers_requires_confirmation_and_survives_restart(self):
+    def test_auto_enable_persists_both_states(self):
         self.enterContext(patch("imagegopher.app.ROOT", self.root))
         self.enterContext(patch("imagegopher.app.user_config_path", return_value=self.root))
         window = Window()
         self.addCleanup(window.close)
-        tab = window.links
-        tab.input.setPlainText("https://viper.to/threads/123")
-        tab.auto_enable.setChecked(True)
-        dismiss, = [b for b in tab.provider_warning.findChildren(QPushButton) if b.text() == "Dismiss"]
-        dismiss.click()
-        self.assertTrue(tab.provider_warning.isHidden())
-        self.assertFalse(tab.auto_enable.isChecked())
-        self.assertNotIn("viper.to", window.added_sites)
-        tab.input.setPlainText("https://viper.to/threads/456")
-        self.assertFalse(tab.provider_warning.isHidden())
-        tab.auto_enable.setChecked(True)
-        tab.enable_providers.click()
+        window.auto_enable.click()
+        window.links.input.setPlainText("https://viper.to/threads/123")
         window.settings.sync()
         reopened = Window()
         self.addCleanup(reopened.close)
@@ -294,9 +324,14 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(host.checkState(), Qt.Checked)
         host.setCheckState(Qt.Unchecked)
         reopened.links.input.setPlainText("https://viper.to/threads/789\nhttps://www.flickr.com/photos/user/")
-        self.assertTrue(reopened.links.provider_warning.isHidden())
+        self.assertTrue(reopened.auto_enable.isChecked())
         self.assertEqual(host.checkState(), Qt.Checked)
         self.assertIn("www.flickr.com", reopened.selected_hosts())
+        reopened.auto_enable.click()
+        reopened.settings.sync()
+        final = Window()
+        self.addCleanup(final.close)
+        self.assertFalse(final.auto_enable.isChecked())
 
     def test_links_checkbox_persists_and_controls_scans(self):
         self.enterContext(patch("imagegopher.app.ROOT", self.root))

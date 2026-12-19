@@ -9,7 +9,7 @@ from time import monotonic, time
 from urllib.parse import urljoin, urlsplit
 from weakref import WeakKeyDictionary
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error, sync_playwright
 from PySide6.QtCore import QMimeDatabase
 
 EXTENSIONS = {f"image/{ext}": "." + ext for ext in
@@ -194,9 +194,16 @@ def scripts(page):
         "nodes => nodes.map(n => n.textContent).join('\\n')")
 
 
-def request_bytes(page, url, timeout, **options):
+def request_bytes(page, url, timeout, *, thumbnail=True, **options):
     wait_for_host(page, url)
-    response = page.request.get(url, fail_on_status_code=True, timeout=timeout, **options)
+    try:
+        response = page.request.get(url, fail_on_status_code=True, timeout=timeout, **options)
+    except Error as error:
+        # With fail_on_status_code, Playwright reports the status on the first line.
+        status = error.message.removeprefix("APIRequestContext.get: ").split(maxsplit=1)
+        if thumbnail and status[:1] == ["404"]:
+            return None
+        raise
     body = response.body()
     response.dispose()
     return body

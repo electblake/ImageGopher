@@ -3,8 +3,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, Mock, patch
 
+from playwright.sync_api import Error
+
 from imagegopher.library import library
-from imagegopher.provider import DUCK, ENABLED
+from imagegopher.provider import BING, DUCK, ENABLED
 from imagegopher.worker import download, visit
 
 
@@ -19,6 +21,33 @@ class DuckDuckGoTests(unittest.TestCase):
         self.page = MagicMock(url="https://duckduckgo.com/?q=flowers")
         self.page.locator.return_value.filter.return_value.first.is_visible.return_value = False
         self.browser.return_value.__enter__.return_value.pages = [self.page]
+
+    def test_thumbnail_404_continues_to_next_result_and_provider(self):
+        self.settings["www.bing.com"] = self.settings["duckduckgo.com"].copy()
+        missing = dict(image="https://cdn.example/missing.jpg", url="https://example.org/post",
+                       title="Flower", width=1600, height=900, thumbnail="https://example.org/thumb")
+        rose = dict(missing, image="https://cdn.example/rose.jpg", thumbnail="https://example.org/rose")
+        self.page.wait_for_event.return_value.json.return_value = {"results": [missing, rose]}
+        self.page.request.get.side_effect = [Error("404 Not Found\nCall log:"), Mock(body=lambda: b"rose")]
+        grid = self.page.locator.return_value.first
+        grid.get_attribute.return_value = ""
+        grid.locator.return_value.evaluate_all.return_value = []
+        visit(self.root, self.db, [(DUCK, "flowers"), (BING, "flowers")], "flowers", 1,
+              self.settings, total_limit=2)
+        rows = self.db.execute("SELECT url, preview FROM images")
+        self.assertEqual([tuple(row) for row in rows], [(rose["image"], b"rose")])
+        self.emit.assert_any_call("provider_complete", "www.bing.com")
+        self.emit.assert_called_with("indexed", 1)
+
+    def test_other_thumbnail_errors_propagate(self):
+        result = dict(image="https://cdn.example/flower.jpg", url="https://example.org/post",
+                      title="Flower", width=1600, height=900, thumbnail="https://example.org/thumb")
+        self.page.wait_for_event.return_value.json.return_value = {"results": [result]}
+        error = Error("503 Service Unavailable\nCall log: GET https://example.org/404")
+        self.page.request.get.side_effect = error
+        with self.assertRaises(Error) as raised:
+            visit(self.root, self.db, [(DUCK, "flowers")], "flowers", 1, self.settings, total_limit=2)
+        self.assertIs(raised.exception, error)
 
     def test_automatic_index_waits_for_results_and_pages_to_limit(self):
         page = self.page

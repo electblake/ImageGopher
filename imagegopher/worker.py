@@ -38,6 +38,8 @@ class DownloadLogHandler(logging.Handler):
 def index(db, provider, site, limit, results, seen, collection, search):
     before = len(seen)
     for metadata, thumbnail in results:
+        if thumbnail is None:
+            continue
         if provider == WEB:
             url, source, title, width, height, linked = metadata
         else:
@@ -259,7 +261,6 @@ def scan_links(profile, links, providers):
     scanners = [(name, scanner) for name, scanner in LINK_SCANNERS.items() if name in providers]
     seen = {}
     supported = []
-    unlisted = set()
     inputs = set(links)
     pending = []
     last_update = None
@@ -301,8 +302,6 @@ def scan_links(profile, links, providers):
                 source.initialize()
             collect(gallery_links(source))
         else:
-            if not site and source.category != "directlink":
-                unlisted.add(host)
             pending.append(url)
         return True
 
@@ -353,8 +352,6 @@ def scan_links(profile, links, providers):
                     progress(force=True)
                     log(f"Found {len(discovered)} post links on {address} - {len(supported)} supported so far")
         publish()
-    if unlisted:
-        emit("unlisted_hosts", sorted(unlisted))
     log(f"Checked {len(seen)} unique links with gallery-dl")
     return supported
 

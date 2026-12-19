@@ -18,7 +18,7 @@ class PornGIFPic(SearchProvider):
                 source = SITES[PORNGIFPIC] + "pin/" + pin["slug"]
                 metadata = (media, source, pin["title"], pin["width"], pin["height"])
                 # Keep just a still frame of animated pins in the search history.
-                data = request_bytes(page, media, timeout, headers={"Referer": source})
+                data = request_bytes(page, media, timeout, thumbnail=False, headers={"Referer": source})
                 image = QImage.fromData(data).scaled(320, 320, Qt.KeepAspectRatio, Qt.SmoothTransformation)
                 preview = QBuffer()
                 preview.open(QIODevice.WriteOnly)
