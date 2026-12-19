@@ -44,6 +44,24 @@ class UpdateTests(unittest.TestCase):
             self.assertFalse(self.dialog.download.isEnabled())
             self.assertFalse(self.dialog.install.isEnabled())
 
+    def test_pause_and_stop_update_check(self):
+        dialog = self.dialog
+        with patch("imagegopher.updates.QThreadPool") as pool:
+            dialog.check.click()
+            self.assertFalse(dialog.queue.isHidden())
+            self.assertNotIn("%", dialog.progress.text())
+            self.assertIn("Checking GitHub", dialog.progress.text())
+            dialog.queue.pause.click()
+            self.assertFalse(dialog.running.is_set())
+            self.assertEqual(dialog.queue.pause.text(), "Resume")
+            dialog.queue.stop.click()
+            self.assertTrue(dialog.running.is_set())
+            with patch("imagegopher.updates.latest_release", return_value={"tag_name": "v0.9.0"}):
+                pool.globalInstance.return_value.start.call_args.args[0]()
+            self.assertTrue(dialog.queue.isHidden())
+            self.assertEqual(dialog.status.text(), "Stopped")
+            self.assertFalse(dialog.install.isEnabled())
+
     def test_download_and_quit(self):
         dialog = self.dialog
         data = b"installer" * 40000
@@ -59,7 +77,8 @@ class UpdateTests(unittest.TestCase):
         with patch("imagegopher.updates.mkdtemp", return_value=folder), \
              patch("imagegopher.updates.urlopen", return_value=BytesIO(data)):
             self.click(dialog.download)
-        self.assertEqual(dialog.progress.value(), 100)
+        self.assertEqual(dialog.progress.value(), dialog.progress.maximum())
+        self.assertTrue(dialog.progress.text().startswith("100%   Downloading update"))
         self.assertEqual(dialog.path.read_bytes(), data)
         self.assertTrue(dialog.install.isEnabled())
         with patch("imagegopher.updates.install_after_exit") as launch:
