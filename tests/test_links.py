@@ -41,8 +41,8 @@ class LinksTests(unittest.TestCase):
         tab.query.setText("Collection")
         tab.scan.click()
         self.assertTrue(tab.input.isReadOnly())
-        self.assertTrue(window.process.waitForFinished(15000))
-        self.assertEqual(window.process.exitCode(), 0, window.output.toPlainText())
+        self.assertTrue(window.discovery.process.waitForFinished(15000))
+        self.assertEqual(window.discovery.process.exitCode(), 0, window.output.toPlainText())
         expected = [first + "/gallery", direct, second + "/gallery"]
         self.assertEqual(tab.selected(), expected)
         self.assertEqual(set(tab.host_filters), {"example.org", "deviantart.com"})
@@ -94,7 +94,7 @@ class LinksTests(unittest.TestCase):
         tab.auto_download.click()
         tab.scan.click()
         with patch.object(window, "start") as start:
-            self.assertTrue(window.process.waitForFinished(15000))
+            self.assertTrue(window.discovery.process.waitForFinished(15000))
             self.assertEqual(start.call_args.kwargs["action"], "download_links")
             self.assertEqual(start.call_args.kwargs["links"], [url])
         self.assertEqual(tab.selected(), [url])
@@ -192,8 +192,8 @@ class LinksTests(unittest.TestCase):
         inputs = [base + "/one", base + "/direct.gif", base + "/two"]
         tab.input.setPlainText("\n".join(inputs))
         tab.scan.click()
-        self.assertTrue(window.process.waitForFinished(20000))
-        self.assertEqual(window.process.exitCode(), 0, window.output.toPlainText())
+        self.assertTrue(window.discovery.process.waitForFinished(20000))
+        self.assertEqual(window.discovery.process.exitCode(), 0, window.output.toPlainText())
         expected = [base + "/photos/a.jpg", "https://imx.to/i/abc123", base + "/direct.gif", base + "/b.png"]
         self.assertEqual(tab.selected(), expected)
         self.assertEqual(tab.input.toPlainText().splitlines(), inputs)
@@ -201,7 +201,7 @@ class LinksTests(unittest.TestCase):
         tab.host_filters["imx.to"].click()
         self.assertEqual(tab.selected(), [expected[0], *expected[2:]])
         tab.check.click()
-        self.assertTrue(window.process.waitForFinished(15000))
+        self.assertTrue(window.discovery.process.waitForFinished(15000))
         self.assertEqual(tab.selected(), expected)
         self.assertEqual(requests, ["/one", "/two"])
         tab.clear.click()
@@ -335,7 +335,7 @@ class LinksTests(unittest.TestCase):
         window.path.setText(str(self.root))
         links = [f"https://img11.imagevenue.com/{i}.jpg" for i in range(4)]
         for threads, per_host, expected in [(3, 1, 1), (4, 2, 2), (3, 4, 3), (8, 8, 4)]:
-            with self.subTest(threads=threads, per_host=per_host), patch.object(window, "start_worker") as start:
+            with self.subTest(threads=threads, per_host=per_host), patch.object(window.transfer, "start_worker") as start:
                 window.download_threads.setValue(threads)
                 window.threads_per_host.setValue(per_host)
                 with patch.object(QProcess, "write") as write:
@@ -345,7 +345,7 @@ class LinksTests(unittest.TestCase):
                 self.assertIn(f"hosts=1 workers={expected}/{threads} per_host={per_host}",
                               window.output.toPlainText())
                 for _ in range(expected):
-                    window.worker_finished(0)
+                    window.transfer.worker_finished(0)
 
     def test_name_cleanup(self):
         self.assertEqual(NameOptions("_").clean("Café 2!"), "Café_2!")
@@ -392,15 +392,15 @@ class LinksTests(unittest.TestCase):
         window.path.setText(str(self.root))
         window.folder_format.setText("{site}")
         window.start_download_links([f"http://127.0.0.1:{server.server_port}/photo.gif"])
-        self.assertTrue(window.process.waitForFinished(20000))
-        self.assertEqual(window.process.exitCode(), 0, window.output.toPlainText())
+        self.assertTrue(window.transfer.process.waitForFinished(20000))
+        self.assertEqual(window.transfer.process.exitCode(), 0, window.output.toPlainText())
         self.assertEqual(requests, ["/photo.gif", "/photo.gif"])
         output = window.output.toPlainText()
         self.assertIn("[WARNING] [worker=1 item=1] [downloader.http] '502 Bad Gateway'", output)
         self.assertIn("(1/5)", output)
         self.assertIn("saved=1 skipped=0 warnings=1 errors=0 exit=0", output)
         self.assertEqual((self.root / "127.0.0.1/photo.gif").read_bytes(), body)
-        self.assertEqual((window.link_count, window.files_saved, window.link_failures), (1, 1, 0))
+        self.assertEqual((window.transfer.link_count, window.transfer.files_saved, window.transfer.link_failures), (1, 1, 0))
 
     def test_gallery_batch_reports_missing_link_and_processes_later_urls(self):
         body = b"GIF89a" + bytes(100)
@@ -429,20 +429,20 @@ class LinksTests(unittest.TestCase):
         base = f"http://127.0.0.1:{server.server_port}"
         links = [base + path for path in ("/first.gif", "/missing.gif", "/last.gif")]
         window.start_download_links(links)
-        self.assertTrue(window.process.waitForFinished(15000))
-        self.assertEqual(window.process.exitCode(), 4, window.output.toPlainText())
+        self.assertTrue(window.transfer.process.waitForFinished(15000))
+        self.assertEqual(window.transfer.process.exitCode(), 4, window.output.toPlainText())
         self.assertEqual(requests, ["/first.gif", "/missing.gif", "/last.gif"])
         self.assertEqual((self.root / "127.0.0.1/last.gif").read_bytes(), body)
         self.assertIn("Processed 3 of 3 links - Failed 1", window.status.text())
-        self.assertEqual(window.files_saved, 2)
+        self.assertEqual(window.transfer.files_saved, 2)
         self.assertIn(links[1], window.output.toPlainText())
         self.assertIn("[ERROR] [worker=1 item=2] [download]", window.output.toPlainText())
         self.assertIn("[INFO] [worker=1 item=3] Completed", window.output.toPlainText())
         requests.clear()
         window.threads_per_host.setValue(2)
         window.start_download_links([base + "/a/same.gif", base + "/b/same.gif", base + "/other.gif"])
-        self.assertEqual(len(window.extra_workers), 1)
-        for process in [window.process, *window.extra_workers]:
+        self.assertEqual(len(window.transfer.extra_workers), 1)
+        for process in [window.transfer.process, *window.transfer.extra_workers]:
             if process.state() != process.ProcessState.NotRunning:
                 self.assertTrue(process.waitForFinished(15000))
             self.assertEqual(process.exitCode(), 0, window.output.toPlainText())
@@ -453,11 +453,11 @@ class LinksTests(unittest.TestCase):
         self.assertEqual((self.root / "127.0.0.1/same.1.gif").read_bytes(), body)
         self.assertEqual((self.root / "127.0.0.1/other.gif").read_bytes(), body)
         self.assertIn("Processed 3 of 3 links - Failed 0", window.status.text())
-        self.assertEqual((window.files_saved, window.files_skipped), (3, 0))
+        self.assertEqual((window.transfer.files_saved, window.transfer.files_skipped), (3, 0))
         window.resolve_conflicts.setChecked(False)
         window.start_download_links([base + "/a/same.gif"])
-        self.assertTrue(window.process.waitForFinished(15000))
-        self.assertEqual((window.files_saved, window.files_skipped), (0, 1))
+        self.assertTrue(window.transfer.process.waitForFinished(15000))
+        self.assertEqual((window.transfer.files_saved, window.transfer.files_skipped), (0, 1))
         self.assertEqual(len(requests), 3)
 
         self.assertEqual(window.space_replacement.text(), "_")
@@ -466,8 +466,8 @@ class LinksTests(unittest.TestCase):
         window.remove_non_alphanumeric.setChecked(True)
         window.folder_format.setText("My Photos!/{site}")
         window.start_download_links([base + "/new%20photo!.gif"])
-        self.assertTrue(window.process.waitForFinished(15000))
-        self.assertEqual(window.process.exitCode(), 0, window.output.toPlainText())
+        self.assertTrue(window.transfer.process.waitForFinished(15000))
+        self.assertEqual(window.transfer.process.exitCode(), 0, window.output.toPlainText())
         self.assertEqual((self.root / "My-Photos/127001/new-photo.gif").read_bytes(), body)
 
     def test_auto_download_setting_persists_between_sessions(self):
@@ -513,11 +513,11 @@ class LinksTests(unittest.TestCase):
         self.assertFalse(tab.auto_download.isChecked())
         tab.auto_download.click()
         tab.scan.click()
-        self.assertTrue(window.process.waitForFinished(15000))
+        self.assertTrue(window.discovery.process.waitForFinished(15000))
         self.assertEqual(tab.selected(), urls)
-        self.assertEqual(window.action, "download_links", window.output.toPlainText())
-        self.assertTrue(window.process.waitForFinished(15000))
-        self.assertEqual(window.process.exitCode(), 0, window.output.toPlainText())
+        self.assertEqual(window.transfer.action, "download_links", window.output.toPlainText())
+        self.assertTrue(window.transfer.process.waitForFinished(15000))
+        self.assertEqual(window.transfer.process.exitCode(), 0, window.output.toPlainText())
         self.assertCountEqual(requests, ["/images/first.gif", "/images/second.gif"])
         for name in ("first.gif", "second.gif"):
             self.assertEqual((self.root / "127.0.0.1/Scanned" / name).read_bytes(), body)
@@ -532,8 +532,8 @@ class LinksTests(unittest.TestCase):
         tab = window.links
         tab.show_scanned(["https://www.flickr.com/photos/example/12345/", base + "/local.gif"])
         tab.download.click()
-        self.assertEqual(window.total, 1)
-        self.assertTrue(window.process.waitForFinished(15000))
+        self.assertEqual(window.transfer.total, 1)
+        self.assertTrue(window.transfer.process.waitForFinished(15000))
         self.assertEqual(requests, ["/images/local.gif"])
         self.assertEqual((self.root / "127.0.0.1/local.gif").read_bytes(), body)
         self.assertEqual(window.added_sites["www.flickr.com"].host.checkState(), Qt.Unchecked)
@@ -551,8 +551,8 @@ class LinksTests(unittest.TestCase):
         url = f"{base}/photo.gif"
         tab.input.setPlainText(f"  {url}  \n\n{url}\nhttps://example.invalid/page\nhttps://imx.to/i/abc123")
         tab.check.click()
-        self.assertTrue(window.process.waitForFinished(15000))
-        self.assertEqual(window.process.exitCode(), 0, window.output.toPlainText())
+        self.assertTrue(window.discovery.process.waitForFinished(15000))
+        self.assertEqual(window.discovery.process.exitCode(), 0, window.output.toPlainText())
         self.assertEqual(requests, [])
         tab.clear.click()
         rows = window.history_list
@@ -580,14 +580,14 @@ class LinksTests(unittest.TestCase):
         window.folder_format.setText("{site}/{query}")
         self.assertTrue(tab.download.isEnabled())
         tab.download.click()
-        self.assertTrue(window.process.waitForFinished(15000))
-        self.assertEqual(window.process.exitCode(), 0, window.output.toPlainText())
+        self.assertTrue(window.transfer.process.waitForFinished(15000))
+        self.assertEqual(window.transfer.process.exitCode(), 0, window.output.toPlainText())
         self.assertEqual(requests, ["/images/photo.gif"])
         self.assertEqual((self.root / "127.0.0.1/Summer photos/photo.gif").read_bytes(), body)
         tab.query.setText("   ")
         tab.download.click()
-        self.assertTrue(window.process.waitForFinished(15000))
-        self.assertEqual(window.process.exitCode(), 0, window.output.toPlainText())
+        self.assertTrue(window.transfer.process.waitForFinished(15000))
+        self.assertEqual(window.transfer.process.exitCode(), 0, window.output.toPlainText())
         self.assertEqual((self.root / "127.0.0.1/collection-0000/photo.gif").read_bytes(), body)
         self.assertEqual(window.query.text(), "   ")
         self.assertEqual(window.db.execute("SELECT count(*) FROM searches").fetchone()[0], 0)

@@ -199,9 +199,7 @@ class ForumsTab(QWidget):
         self.query.setPlaceholderText("Query")
         self.query.setClearButtonEnabled(True)
         self.search = QPushButton("Search")
-        self.stop = QPushButton("Stop")
-        self.stop.setEnabled(False)
-        for widget in (self.query, self.search, self.stop):
+        for widget in (self.query, self.search):
             search.addWidget(widget)
         layout.addLayout(search)
         self.filter_titles = QCheckBox("Filter by Query in Titles")
@@ -325,11 +323,9 @@ class LinksTab(QWidget):
         actions = QHBoxLayout()
         self.scan = QPushButton("Scan for Links")
         self.scan.setToolTip("Expand gallery lists, scan pages and keep links supported by gallery-dl.")
-        self.stop = QPushButton("Stop")
-        self.stop.setEnabled(False)
         self.clear = QPushButton("Clear")
         self.summary = QLabel()
-        for control in (self.scan, self.stop, self.clear):
+        for control in (self.scan, self.clear):
             actions.addWidget(control)
         actions.addStretch()
         actions.addWidget(self.summary)

@@ -28,7 +28,7 @@ class PartialScanTests(unittest.TestCase):
         self.window.path.setText(str(self.window.root))
         self.thread = SITES[FAMOUSBOARD] + "threads/41-Example"
         self.tab.input.setPlainText(self.thread)
-        with patch.object(self.window, "start_worker") as start:
+        with patch.object(self.window.discovery, "start_worker") as start:
             self.tab.scan.click()
         self.providers = start.call_args.args[1]["providers"]
         self.assertEqual(self.providers[FAMOUSBOARD]["index_interval"], 3000)
@@ -37,7 +37,7 @@ class PartialScanTests(unittest.TestCase):
         process = Mock()
         process.canReadLine.side_effect = [True, False]
         process.readLine.return_value = json.dumps(event).encode()
-        self.window.events(process)
+        self.window.discovery.events(process)
 
     def test_later_timeout_keeps_checked_pages_in_links_and_history(self):
         expected = ["https://example.org/1.jpg", "https://example.org/2.jpg"]
@@ -71,13 +71,13 @@ class PartialScanTests(unittest.TestCase):
         self.assertIn("HTTP 429", self.window.output.toPlainText())
         self.assertIn("Retry-After: 60", self.window.output.toPlainText())
         self.assertEqual(self.tab.selected(), expected)
-        self.assertEqual(self.window.progress.value(), 0)
-        self.assertIn("2 pages scanned", self.window.progress_text.text())
-        self.assertIn("2 supported", self.window.progress_text.text())
+        self.assertEqual(self.window.discovery.progress.value(), 0)
+        self.assertIn("2 pages scanned", self.window.discovery.progress.text())
+        self.assertIn("2 supported", self.window.discovery.progress.text())
         row, = db.execute("SELECT id, operation, urls FROM scans").fetchall()
         self.assertEqual(row[1], "Partial")
         self.assertEqual(json.loads(row[2]), expected)
-        self.window.worker_finished(1)
+        self.window.discovery.worker_finished(1)
         self.assertTrue(self.tab.download.isEnabled())
         self.assertEqual(self.tab.selected(), expected)
         self.assertIn("2 supported links retained", self.window.status.text())
@@ -88,25 +88,24 @@ class PartialScanTests(unittest.TestCase):
 
     def test_progress_counts_inputs_separately_from_discovered_links(self):
         w = self.window
-        self.assertEqual((w.progress.value(), w.progress.maximum()), (0, 1))
+        self.assertEqual((w.discovery.progress.value(), w.discovery.progress.maximum()), (0, 1))
         self.deliver("scan_progress", 3, 10, 12, 7100, 6752)
-        self.assertEqual((w.progress.value(), w.progress.maximum()), (3, 10))
-        self.assertIn("30%", w.progress.text())
-        self.assertEqual(w.progress_text.text(),
-                         "URL 4/10 - 12 pages scanned - 7,100 unique links checked - 6,752 supported")
+        self.assertEqual((w.discovery.progress.value(), w.discovery.progress.maximum()), (3, 10))
+        self.assertIn("30%", w.discovery.progress.text())
+        self.assertIn("30%   Scanning URLs   12 pages scanned   7,100 checked   6,752 supported", w.discovery.progress.text())
         self.deliver("scan_progress", 4, 10, 0, 7100, 6752)
-        self.assertNotIn("pages", w.progress_text.text())
-        self.assertEqual(w.progress.value(), 4)
+        self.assertNotIn("pages", w.discovery.progress.text())
+        self.assertEqual(w.discovery.progress.value(), 4)
 
     def test_success_completes_one_history_entry(self):
         urls = ["https://example.org/1.jpg", "https://example.org/2.jpg"]
         for url in urls:
             self.deliver("scan_links_batch", [url])
         self.deliver("scanned")
-        self.assertEqual(self.window.progress.value(), 1)
-        self.window.worker_finished(0)
-        self.assertTrue(self.window.progress.isHidden())
-        self.assertEqual(self.window.progress.format(), "%p%")
+        self.assertEqual(self.window.discovery.progress.value(), 1)
+        self.window.discovery.worker_finished(0)
+        self.assertTrue(self.window.discovery.row.isHidden())
+        self.assertEqual(self.window.discovery.progress.format(), "%p%")
         row, = self.window.db.execute("SELECT operation, urls FROM scans").fetchall()
         self.assertEqual(row["operation"], "Scan")
         self.assertEqual(json.loads(row["urls"]), urls)
@@ -117,16 +116,16 @@ class PartialScanTests(unittest.TestCase):
         url = "https://example.org/image.jpg"
         self.deliver("scan_links_batch", [url])
         with patch.object(self.window, "start") as start:
-            self.window.worker_finished(1)
+            self.window.discovery.worker_finished(1)
             self.assertEqual(start.call_args.kwargs["links"], [url])
         self.assertEqual(self.window.db.execute("SELECT operation FROM scans").fetchone()[0], "Partial")
 
     def test_stopping_scan_does_not_start_downloads(self):
         self.tab.auto_download.setChecked(True)
         self.deliver("scan_links_batch", ["https://example.org/image.jpg"])
-        self.window.stopping = True
+        self.window.discovery.stopping = True
         with patch.object(self.window, "start") as start:
-            self.window.worker_finished(1)
+            self.window.discovery.worker_finished(1)
             start.assert_not_called()
         self.assertTrue(self.tab.download.isEnabled())
 
@@ -138,7 +137,7 @@ class PartialScanTests(unittest.TestCase):
         self.deliver("scan_links_batch", urls + ["https://www.flickr.com/photos/example/12345/"])
         self.deliver("scanned")
         with patch.object(self.window, "start") as start:
-            self.window.worker_finished(0)
+            self.window.discovery.worker_finished(0)
             self.assertEqual(start.call_args.kwargs["links"], urls)
         self.assertEqual(self.tab.results.rowCount(), 2493)
         self.assertLess(len(self.window.status.text()), 100)

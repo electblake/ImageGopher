@@ -258,7 +258,7 @@ class ProviderTests(unittest.TestCase):
         window.path.setText(str(self.root))
         window.links.input.setPlainText("https://example.org/thread")
         window.links.show_scanned([url])
-        with patch.object(window, "process") as process:
+        with patch.object(window.transfer, "process") as process:
             window.links.download.click()
             process.start.assert_not_called()
             self.assertNotIn(site, window.added_sites)
@@ -274,7 +274,7 @@ class ProviderTests(unittest.TestCase):
             job = json.loads(process.write.call_args_list[0].args[0])
             self.assertEqual(job["providers"][site]["timeout"], 14500)
             self.assertEqual(job["providers"][site]["download_interval"], 750)
-            window.worker_finished(0)
+            window.transfer.worker_finished(0)
 
     def test_auto_enable_detects_providers_in_restored_results(self):
         window = Window(no_profile=True)
@@ -484,10 +484,10 @@ class ProviderTests(unittest.TestCase):
         site = window.sites.item(0, 0).text()
         other = window.sites.item(1, 0).data(Qt.UserRole)
         self.assertEqual(window.sites.item(0, 1).text(), "Never")
-        with patch.object(window, "process") as process:
+        with patch.object(window.discovery, "process") as process:
             process.canReadLine.side_effect = [True, True, False]
             process.readLine.side_effect = [json.dumps(["provider_complete", host]).encode() for host in (site, other)]
-            window.events(process)
+            window.discovery.events(process)
         self.assertEqual(window.sites.item(0, 1).text(), "0 days ago")
         window.close()
         with patch("imagegopher.app.date", wraps=date) as calendar:
@@ -677,7 +677,7 @@ class ProviderTests(unittest.TestCase):
         window.edit_provider("kagi.com")
         self.assertEqual([f.value() for f in tabs.currentWidget().findChildren(QSpinBox)],
                          [45000, 250, 1000])
-        with patch.object(window, "process") as process:
+        with patch.object(window.discovery, "process") as process:
             window.start(action="visit")
             settings = json.loads(process.write.call_args.args[0])["providers"]
         self.assertEqual(settings["kagi.com"], dict(timeout=45000, index_interval=250,
@@ -698,11 +698,11 @@ class ProviderTests(unittest.TestCase):
         process = Mock()
         process.canReadLine.side_effect = [True, False, True, False]
         process.readLine.side_effect = [b'["verification", 456, "kagi.com"]', b'["verified"]']
-        window.events(process)
+        window.discovery.events(process)
         self.assertTrue(window.verification.isVisible())
         self.assertIn("kagi.com", window.verification.instruction.text())
         self.assertEqual(window.verification.pid, 456)
-        window.events(process)
+        window.discovery.events(process)
         self.assertFalse(window.verification.isVisible())
 
     def test_google_verification_dialog_targets_search_browser_and_closes(self):
@@ -712,13 +712,13 @@ class ProviderTests(unittest.TestCase):
         process = Mock()
         process.canReadLine.side_effect = [True, False, True, False]
         process.readLine.side_effect = [b'["google_verification", 456]', b'["google_verified"]']
-        window.events(process)
+        window.discovery.events(process)
         self.assertTrue(dialog.isVisible())
         with patch("imagegopher.app.foreground_chrome") as foreground:
             dialog.show_chrome.click()
             foreground.assert_called_once_with(456)
         self.assertTrue(dialog.isVisible())
-        window.events(process)
+        window.discovery.events(process)
         self.assertFalse(dialog.isVisible())
 
     def test_google_verification_events_only_for_prompt(self):
@@ -816,4 +816,4 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual([call.kwargs["timeout"] for call in get.call_args_list], [5000, 8000, 5000])
         self.assertEqual([request.kwargs["headers"].get("Referer") for request in get.call_args_list],
                          ["https://example.org/", None, "https://example.org/"])
-        sleep.assert_called_once_with(1.5)
+        self.assertAlmostEqual(sum(call.args[0] for call in sleep.call_args_list), 1.5)

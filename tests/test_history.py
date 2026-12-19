@@ -172,7 +172,7 @@ class HistoryTests(unittest.TestCase):
         links.query.setText("Winter")
         urls = ["https://example.org/1.jpg", "https://imx.to/i/abc"]
         links.show_scanned(urls)
-        window.save_scan("scanned", urls)
+        window.save_scan("scanned", urls, links.query.text(), links.inputs)
         window.history_limit.setValue(1)
         window.settings.sync()
         reopened = Window()
@@ -285,11 +285,9 @@ class HistoryTests(unittest.TestCase):
 
     def test_completed_search_evicts_oldest_entry(self):
         window = self.window
-        window.action = "visit"
-        window.job_started = 100
-        window.done = "Indexed 1 images"
-        window.stopping = False
-        window.controls(True)
+        with patch.object(window.discovery, "start_worker"):
+            window.start(action="visit")
+        window.discovery.done = "Indexed 1 images"
         self.assertFalse(window.clear_history.isEnabled())
         self.assertFalse(window.history_limit.isEnabled())
         self.assertFalse(self.row_buttons(0)[0].isEnabled())
@@ -302,7 +300,7 @@ class HistoryTests(unittest.TestCase):
         window.db.commit()
         window.add_search(search)
         window.history.setCurrentIndex(-1)
-        window.finished(0)
+        window.discovery.finished(0)
         self.assertEqual(window.history.count(), 20)
         self.assertEqual(window.history.currentIndex(), -1)
         self.assertEqual(window.history.itemData(0), search["id"])

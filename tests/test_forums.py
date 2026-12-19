@@ -126,7 +126,7 @@ class ForumTests(unittest.TestCase):
             window.added_sites[host].host.setCheckState(Qt.Checked)
         window.settings.setValue("providers/viper.to/timeout", 30000)
         window.settings.setValue("providers/www.famousboard.com/timeout", 45000)
-        with patch.object(window, "start_worker") as start:
+        with patch.object(window.discovery, "start_worker") as start:
             tab.search.click()
         job = start.call_args.args[1]
         self.assertEqual(job.pop("action"), "search_forums")
@@ -146,8 +146,8 @@ class ForumTests(unittest.TestCase):
         process = Mock()
         process.canReadLine.side_effect = [True] * emit.call_count + [False]
         process.readLine.side_effect = [json.dumps(event.args).encode() for event in emit.call_args_list]
-        window.events(process)
-        window.worker_finished(0)
+        window.discovery.events(process)
+        window.discovery.worker_finished(0)
         self.assertEqual(tab.selected(), [first[0], second[0]])
         scan, = window.db.execute("SELECT * FROM scans").fetchall()
         self.assertEqual(json.loads(scan["inputs"]), ["viper.to", "www.famousboard.com"])
@@ -169,13 +169,13 @@ class ForumTests(unittest.TestCase):
         process.canReadLine.side_effect = [True, False, True, False]
         process.readLine.side_effect = [b'["scrolller_verification", 456]', b'["scrolller_verified"]']
         with patch("imagegopher.app.foreground_chrome") as foreground:
-            window.events(process)
+            window.discovery.events(process)
             foreground.assert_not_called()
             self.assertTrue(window.verification.isVisible())
             self.assertIn("Scrolller", window.verification.instruction.text())
             window.verification.show_chrome.click()
             foreground.assert_called_once_with(456)
-        window.events(process)
+        window.discovery.events(process)
         self.assertFalse(window.verification.isVisible())
 
     def test_famousboard_prompt(self):
@@ -185,13 +185,13 @@ class ForumTests(unittest.TestCase):
         process.canReadLine.side_effect = [True, False, True, False]
         process.readLine.side_effect = [b'["forum_verification", 456]', b'["forum_submitted"]']
         with patch("imagegopher.app.foreground_chrome") as foreground:
-            window.events(process)
+            window.discovery.events(process)
             foreground.assert_not_called()
             self.assertTrue(window.verification.isVisible())
             self.assertIn("Search Now", window.verification.instruction.text())
             window.verification.show_chrome.click()
             foreground.assert_called_once_with(456)
-        window.events(process)
+        window.discovery.events(process)
         self.assertFalse(window.verification.isVisible())
 
     def test_invert_hosts_and_visible_forum_results(self):
@@ -323,7 +323,7 @@ class ForumTests(unittest.TestCase):
         window.query.setText('"Keira Knightley"')
         self.assertFalse(tab.search.isEnabled())
         window.added_sites["viper.to"].host.setCheckState(Qt.Checked)
-        with patch.object(window, "start_worker") as start:
+        with patch.object(window.discovery, "start_worker") as start:
             tab.search.click()
             self.assertEqual(start.call_args.args[1]["query"], "Keira Knightley")
             self.assertEqual(list(start.call_args.args[1]["providers"]), [VIPER])
@@ -332,8 +332,8 @@ class ForumTests(unittest.TestCase):
         process = Mock()
         process.canReadLine.side_effect = [True, False]
         process.readLine.return_value = json.dumps(["forums", threads]).encode()
-        window.events(process)
-        window.worker_finished(0)
+        window.discovery.events(process)
+        window.discovery.worker_finished(0)
         self.assertEqual(tab.selected(), [urls[0], urls[2]])
         tab.filter_titles.click()
         self.assertEqual(tab.selected(), urls)

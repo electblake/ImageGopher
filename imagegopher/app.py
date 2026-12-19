@@ -4,10 +4,10 @@ import logging
 import re
 import shutil
 import sys
-from collections import deque
 from dataclasses import dataclass
 from datetime import date, datetime
 from math import ceil
+from mmap import mmap
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -24,22 +24,23 @@ from PySide6.QtWidgets import (
     QSizePolicy, QStyle, QStyledItemDelegate,
     QMainWindow, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QInputDialog, QGroupBox,
     QApplication, QComboBox, QCompleter, QDialog, QDockWidget, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox,
+    QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QSpinBox,
     QCheckBox, QFormLayout, QMenu, QMessageBox, QTabBar, QToolButton, QVBoxLayout, QWidget,
 )
 
 import qt_themes
 from superqt import QRangeSlider
-from tqdm import tqdm
 
 from .about import AboutDialog
 from .backend.yt_dlp import video_providers
 from .library import ROOT, library
 from .links import ForumsTab, LinksTab
 from .outputs import LinkQueue, NameOptions, link_directories
+from .progress import QueueRow
 from .provider import (AUTOMATIC, DIRECT_MP4, ENABLED, FAMOUSBOARD, FORUM_ONLY, IMAGEFAP, KAGI,
                        SCROLLLER, SITES, UNQUOTED, WEB)
 from .provider.registry import LINK_SCANNERS, PROVIDERS, link_site
+from .tasks import CLEARED, PAUSED
 from .updates import UpdateDialog
 
 PROVIDER_FIELDS = {
@@ -189,18 +190,6 @@ class ActivityHandler(logging.Handler):
 
     def emit(self, record):
         self.message.emit(self.format(record))
-
-
-class ActivityMeter(tqdm):
-    def __init__(self, label, total):
-        self.label = label
-        counts = "{n_fmt}/{total_fmt} - {remaining} left" if total is not None else "Indexed {n_fmt}"
-        super().__init__(total=total, gui=True, unit="img", miniters=1, mininterval=0,
-                         bar_format=counts + " - {elapsed} elapsed - {rate_fmt}")
-        self.refresh()
-
-    def display(self, msg=None, pos=None):
-        self.label.setText(str(self))
 
 
 class ThumbnailDelegate(QStyledItemDelegate):
@@ -633,14 +622,12 @@ class Window(QMainWindow):
         self.total_limit.setValue(self.settings.value("total_limit", 1500, type=int))
         self.total_limit.valueChanged.connect(lambda value: self.settings.setValue("total_limit", value))
         self.visit = button("Search", self.start_visit)
-        self.stop = button("Stop", self.stop_job)
-        self.stop.setEnabled(False)
         self.clear = button("Clear", self.clear_search)
         self.query.returnPressed.connect(self.visit.click)
-        self.index = button("Index", lambda: self.proceed("index"))
+        self.index = button("Index", self.proceed)
         self.index.hide()
         body.addLayout(row(self.provider, self.query, QLabel("Limit per site"), self.limit,
-                           QLabel("Limit"), self.total_limit, self.visit, self.stop, self.clear, self.index))
+                           QLabel("Limit"), self.total_limit, self.visit, self.clear, self.index))
         self.history = QComboBox()
         self.search = None
         self.history.setPlaceholderText("Select from History")
@@ -680,17 +667,14 @@ class Window(QMainWindow):
         self.links.scan_requested.connect(self.start_scan_links)
         self.links.check_requested.connect(self.start_check_links)
         self.links.download_requested.connect(self.start_download_links)
-        self.links.stop.clicked.connect(self.stop_job)
         self.forums = ForumsTab(self.settings)
         self.tabs.addTab(self.forums, "Forums")
         self.forums.search.clicked.connect(self.start_search_forums)
-        self.forums.stop.clicked.connect(self.stop_job)
         self.forums.send_requested.connect(self.send_to_links)
         self.setCentralWidget(self.tabs)
         self.status = QLabel()
         self.statusBar().addWidget(self.status, 1)
-        self.cancel = button("Cancel", lambda: self.proceed("cancel"))
-        self.statusBar().addPermanentWidget(self.cancel)
+
         self.image_providers()
         self.links.input.textChanged.connect(self.detect_link_providers)
         self.history_panel()
@@ -714,15 +698,8 @@ class Window(QMainWindow):
         self.tabs.currentChanged.connect(self.refresh_session)
         self.tabs.currentChanged.connect(self.show_tab_history)
 
-        self.process = QProcess(self)
         self.verification = VerificationDialog(self)
-        self.process.finished.connect(self.verification.close)
-        self.extra_workers = []
-        self.process.started.connect(lambda: self.stop.setEnabled(self.action in ("visit", "download")))
-        self.process.started.connect(lambda: self.forums.stop.setEnabled(self.action == "search_forums"))
-        self.process.started.connect(lambda: self.links.stop.setEnabled(
-            self.action in ("scan_links", "check_links", "download_links")))
-        self.connect_worker(self.process)
+        self.discovery.process.finished.connect(self.verification.close)
         self.provider.currentIndexChanged.connect(self.switch)
         self.query.textChanged.connect(self.sync_query)
         self.links.query.textChanged.connect(self.sync_query)
@@ -730,6 +707,7 @@ class Window(QMainWindow):
         self.forums.query.textChanged.connect(self.refresh_session)
         self.query.textChanged.connect(self.refresh_session)
         self.busy = False
+        self.index.setEnabled(False)
         self.profiles.changed.connect(self.refresh_session)
         self.profiles.changed.connect(self.update_actions)
         self.trim_history(self.history_limit.value())
@@ -778,12 +756,12 @@ class Window(QMainWindow):
         self.activity_dock = QDockWidget("Activity", self)
         panel = QWidget()
         layout = QVBoxLayout(panel)
-        self.meter = None
-        self.progress = QProgressBar()
-        self.progress.hide()
-        self.progress_text = QLabel()
-        self.progress_text.hide()
-        layout.addLayout(row(self.progress, self.progress_text))
+        self.waiting = []
+        self.completed_jobs = 0
+        self.jobs = QueueRow(layout, self.pause_jobs, self.stop_jobs, self.clear_jobs)
+        self.discovery = Job(self, layout)
+        self.transfer = Job(self, layout)
+        self.slots = (self.discovery, self.transfer)
         self.link_activity = QListWidget()
         self.link_activity.setAccessibleName("gallery-dl workers")
         self.link_activity.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -792,7 +770,7 @@ class Window(QMainWindow):
         layout.addWidget(self.link_activity)
         self.link_timer = QTimer(self)
         self.link_timer.setInterval(250)
-        self.link_timer.timeout.connect(self.refresh_link_progress)
+        self.link_timer.timeout.connect(self.transfer.refresh_link_progress)
         self.output = ActivityOutput(readOnly=True)
         self.output.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
         self.output.setLineWrapMode(QPlainTextEdit.NoWrap)
@@ -928,20 +906,20 @@ class Window(QMainWindow):
             age = self.history_list.itemWidget(item).findChild(QLabel, "age")
             age.setText(time_ago(age.toolTip()))
 
-    def save_scan(self, kind, results):
+    def save_scan(self, kind, results, query, inputs):
         tab = self.links
         operation = {"scanned": "Scan", "scan_links_batch": "Partial", "checked": "Check"}[kind]
         cursor = self.db.execute("""
             INSERT INTO scans(capability, operation, query, inputs, urls, supported)
-            VALUES(?,?,?,?,?,?)""", ("Links", operation, tab.query.text().strip(),
-                                     json.dumps(tab.inputs), json.dumps(tab.urls),
+            VALUES(?,?,?,?,?,?)""", ("Links", operation, query,
+                                     json.dumps(inputs), json.dumps(tab.urls),
                                      json.dumps(results) if kind == "checked" else None))
         self.trim_scans("Links", self.history_limit.value())
         return cursor.lastrowid
 
     def record_scan_progress(self, kind):
         if self.link_scan_id is None:
-            self.link_scan_id = self.save_scan(kind, self.links.urls)
+            self.link_scan_id = self.save_scan(kind, self.links.urls, self.discovery.query, self.discovery.inputs)
         else:
             operation = "Scan" if kind == "scanned" else "Partial"
             self.db.execute("UPDATE scans SET operation=?, urls=? WHERE id=?",
@@ -1342,8 +1320,6 @@ class Window(QMainWindow):
         return [host] if host else list(self.enabled)
 
     def open_browser(self, url, profile):
-        self.done = ""
-        self.status.setText("Chrome open")
         self.start(action="browser", url=url, profile=profile)
 
     def sync_query(self, text):
@@ -1376,22 +1352,21 @@ class Window(QMainWindow):
         hosts = self.selected_hosts()
         allowed = not self.web_mode or urlsplit(query).hostname in hosts
         ready = (self.profiles.profile / "Local State").is_file()
-        self.forums.controls(self.busy, ready and bool(self.enabled_forums()))
-        self.visit.setEnabled(bool(hosts and allowed and query and ready and not self.busy))
+        self.forums.controls(self.discovery.active and self.discovery.action == "search_forums",
+                             ready and bool(self.enabled_forums()))
+        self.visit.setEnabled(bool(hosts and allowed and query and ready))
 
     def controls(self, busy):
         self.busy = busy
         for provider in self.added_sites.values():
             provider.chrome.setEnabled(not busy)
-        for widget in (self.provider, self.query, self.limit, self.total_limit, self.history, self.choose, self.path,
-                       self.folder_format,
-                       self.resolve_conflicts, self.replace_spaces, self.space_replacement, self.remove_non_alphanumeric,
-                       self.sites, self.auto_enable, self.manage_providers, self.profiles.widget(), self.clear,
-                       self.history_dock.widget()):
+        for widget in (self.sites, self.manage_providers, self.profiles.widget(), self.history_dock.widget()):
             widget.setEnabled(not busy)
+        self.provider.setEnabled(not self.discovery.active)
+        self.clear.setEnabled(not self.discovery.active)
         self.update_history_load()
-        self.cancel.hide()
-        self.index.setEnabled(False)
+        if not self.discovery.active:
+            self.index.setEnabled(False)
         self.refresh_session()
         self.update_actions()
 
@@ -1515,13 +1490,14 @@ class Window(QMainWindow):
         selected = len(self.grid.selectedItems())
         available = sum(not item.isHidden() and bool(item.flags() & Qt.ItemIsSelectable)
                         for item in map(self.grid.item, range(count)))
-        self.select.setEnabled(bool(available) and not self.busy)
+        self.select.setEnabled(bool(available))
         self.all_selected = selected == available and available > 0
         self.select.setText("Clear selection" if self.all_selected else "Select all")
         folder = self.path.text()
-        self.links.controls(self.busy, bool(folder))
+        self.links.controls(self.discovery.active and self.discovery.action in ("scan_links", "check_links"),
+                            bool(folder))
         ready = (self.profiles.profile / "Local State").is_file()
-        self.download.setEnabled(bool(selected and folder and not self.busy and ready))
+        self.download.setEnabled(bool(selected and folder and ready))
         self.download.setText(f"Download ({selected})" if selected else "Download")
         self.heading.setText(str(count))
         self.folder.setEnabled(bool(folder) and Path(folder).is_dir())
@@ -1547,123 +1523,88 @@ class Window(QMainWindow):
     def open_folder(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(self.path.text()))
 
-    def connect_worker(self, process):
-        process.readyReadStandardOutput.connect(lambda: self.events(process))
-        process.readyReadStandardError.connect(lambda: self.stderr(process))
-        process.finished.connect(lambda code: self.flush_stderr(process))
-        process.finished.connect(self.worker_finished)
-
     def start(self, **job):
-        self.action = job["action"]
-        self.job_started = monotonic()
-        if self.action == "visit":
-            self.active_site = None
-            self.unvisited = self.selected_hosts()
-            self.visit_count = 0
-            self.visit_stderr = ""
-        self.stopping = False
-        self.controls(True)
-        self.activity_dock.show()
-        self.progress.setRange(0, 0)
-        self.progress.show()
-        if self.action == "scan_links":
-            self.progress.setRange(0, len(job["links"]))
-            self.progress.setValue(0)
-            self.progress.setFormat("%v / %m URLs complete (%p%)")
-            self.progress_text.setText("Starting scan…")
-            self.progress_text.show()
-        if self.action == "download":
-            job["threads"] = self.download_threads.value()
-            job["threads_per_host"] = self.threads_per_host.value()
-        if self.action in ("download", "download_links"):
-            job["resolve_conflicts"] = self.resolve_conflicts.isChecked()
-            job["names"] = dict(
-                space_replacement=self.space_replacement.text() if self.replace_spaces.isChecked() else None,
-                remove_non_alphanumeric=self.remove_non_alphanumeric.isChecked(),
-            )
-            self.progress.setRange(0, self.total)
-            self.progress.setValue(0)
-        if self.action in ("visit", "download"):
+        action = job["action"]
+        transfer = action in ("download", "download_links")
+        if transfer:
+            job.update(threads=self.download_threads.value(), threads_per_host=self.threads_per_host.value(),
+                       resolve_conflicts=self.resolve_conflicts.isChecked(), names=dict(
+                           space_replacement=self.space_replacement.text() if self.replace_spaces.isChecked() else None,
+                           remove_non_alphanumeric=self.remove_non_alphanumeric.isChecked()))
+        if action in ("visit", "download"):
             job["profile"] = str(self.profiles.profile)
             sites = self.added_sites
-            if self.action == "download":
+            if action == "download":
                 sites = [row[0] for row in self.db.execute("""
                     SELECT site FROM searches WHERE id=? AND provider != ?
                     UNION SELECT o.site FROM image_origins o JOIN images i ON i.id=o.image_id
-                    WHERE i.search_id=?""", (self.search, ENABLED, self.search))]
+                    WHERE i.search_id=?""", (job["search"], ENABLED, job["search"]))]
             job["providers"] = {site: self.provider_settings(site) for site in sites}
-            self.meter = ActivityMeter(self.progress_text, self.total if self.action == "download" else None)
-            self.progress_text.show()
-        self.log(f"[{self.action}] Started - {self.status.text()}")
-        self.exit_code = 0
-        self.remaining = 1
-        if self.action == "download_links":
-            threads = self.download_threads.value()
-            per_host = self.threads_per_host.value()
-            links = job.pop("links")
-            self.link_queue = LinkQueue(links, threads, per_host)
-            self.remaining = self.link_queue.workers
-            hosts = link_directories(links, job.pop("folder"), job.pop("folder_format"),
-                                     job.pop("query"), NameOptions(**job["names"]))
-            job["directories"] = {host: str(path) for host, path in hosts.items()}
+        if action == "visit":
+            job.update(hosts=self.selected_hosts(), web=self.web_mode)
+        if action in ("scan_links", "check_links"):
+            job["links"] = list(job["links"])
+            job.update(inputs=list(self.links.inputs), history_query=self.links.query.text().strip())
+        if action == "search_forums":
+            job["history_query"] = self.forums.query.text().strip()
+        if action == "download_links":
+            hosts = {urlsplit(url).hostname for url in job["links"]}
             job["providers"] = {host: self.provider_settings(site) for host in hosts
                                 if (site := link_site(host))}
-            self.link_failures = 0
-            self.link_count = 0
-            self.files_saved = self.files_skipped = 0
-            self.link_started = monotonic()
-            self.link_samples = deque([(self.link_started, 0)])
-            self.progress.setFormat("%v / %m links")
-            self.progress_text.show()
-            self.link_activity.show()
-            self.link_directories = set()
-            for _ in range(self.remaining - 1):
-                process = QProcess(self)
-                self.connect_worker(process)
-                self.extra_workers.append(process)
-            self.log(f"[gallery-dl] links={self.total} hosts={len(hosts)} "
-                     f"workers={self.remaining}/{threads} per_host={per_host}")
-            self.link_activity.clear()
-            for process in [self.process, *self.extra_workers]:
-                process.worker_number = self.link_activity.count() + 1
-                self.link_activity.addItem("")
-                self.start_worker(process, job)
-                self.assign_link(process)
-            self.link_activity.setFixedHeight(self.link_activity.sizeHintForRow(0) * min(self.remaining, 3)
-                                              + 2 * self.link_activity.frameWidth())
-            self.refresh_link_progress()
-            self.link_timer.start()
+        if not self.busy:
+            self.completed_jobs = 0
+            self.jobs.begin("Jobs", 1)
+        self.activity_dock.show()
+        self.status.clear()
+        self.waiting.append((self.transfer if transfer else self.discovery, job))
+        self.schedule()
+
+    def schedule(self):
+        if not self.jobs.pause.isChecked():
+            for slot in self.slots:
+                if slot.active:
+                    continue
+                request = next((pair for pair in self.waiting if pair[0] is slot), None)
+                if request is None:
+                    continue
+                job = request[1]
+                # Only one Chrome instance can own the persistent profile.
+                if slot is self.discovery and self.transfer.loading_profile and job["action"] != "check_links":
+                    continue
+                if job["action"] == "download" and self.discovery.active and self.discovery.action != "check_links":
+                    if self.discovery.session is None:
+                        continue
+                    job["state"] = self.discovery.session
+                self.waiting.remove(request)
+                slot.start(job)
+        active = sum(slot.active for slot in self.slots)
+        left = active + len(self.waiting)
+        self.controls(bool(left))
+        if left:
+            self.jobs.clear.setEnabled(bool(self.waiting))
+            self.jobs.bar.report(self.completed_jobs, f"{active} running   {len(self.waiting)} waiting",
+                                 self.completed_jobs + left)
         else:
-            self.start_worker(self.process, job)
+            self.jobs.finish()
+            self.trim_history(self.history_limit.value())
 
-    def assign_link(self, process):
-        process.sleep_until = 0
-        url = self.link_queue.take()
-        if url is None:
-            # Only a worker already on a capped host can free its next slot.
-            process.detail = "Finished"
-            process.closeWriteChannel()
-            return
-        process.last_activity = monotonic()
-        process.detail = f"Starting {url}"
-        process.write((json.dumps(url) + "\n").encode())
+    def pause_jobs(self, paused):
+        self.jobs.set_paused(paused)
+        for slot in self.slots:
+            if slot.active:
+                slot.pause()
+        self.schedule()
 
-    def start_worker(self, process, job):
-        process.decoder = codecs.getincrementaldecoder("utf-8")()
-        process.stderr_tail = ""
-        if hasattr(sys, "frozen"):
-            process.start(str(Path(sys.executable).with_name("ImageGopherWorker.exe")), [])
-        else:
-            process.start(sys.executable, ["-X", "utf8", "-u", "-m", "imagegopher.worker"])
-        process.write((json.dumps(dict(job, root=str(self.root))) + "\n").encode())
+    def clear_jobs(self):
+        self.waiting.clear()
+        self.schedule()
 
-    def stop_job(self):
-        self.stopping = True
-        self.stop.setEnabled(False)
-        self.links.stop.setEnabled(False)
-        self.forums.stop.setEnabled(False)
-        for process in [self.process, *self.extra_workers]:
-            process.kill()
+    def stop_jobs(self):
+        self.waiting.clear()
+        for slot in self.slots:
+            if slot.active:
+                slot.stop()
+        self.schedule()
 
     def missing_link_providers(self):
         links = self.links.selected() if self.links.results.rowCount() else self.links.inputs
@@ -1687,13 +1628,10 @@ class Window(QMainWindow):
             self.added_sites[site].host.setCheckState(Qt.Checked)
 
     def start_search_forums(self):
-        self.forum_sites = self.enabled_forums()
-        providers = {name: self.provider_settings(site) for site, name in self.forum_sites.items()}
-        self.forums.reset()
+        forum_sites = self.enabled_forums()
+        providers = {name: self.provider_settings(site) for site, name in forum_sites.items()}
         self.remember_query(self.forums.query.text().strip())
-        self.done = ""
-        self.status.setText(f"Searching {', '.join(providers)}…")
-        self.start(action="search_forums", providers=providers, query=self.forums.keyword(),
+        self.start(action="search_forums", sites=forum_sites, providers=providers, query=self.forums.keyword(),
                    profile=str(self.profiles.profile))
 
     def send_to_links(self, urls):
@@ -1704,17 +1642,11 @@ class Window(QMainWindow):
         self.tabs.setCurrentWidget(self.links)
 
     def start_scan_links(self, links):
-        self.done = ""
-        self.link_scan_id = None
-        self.links.show_scanned([])
-        self.status.setText(f"Scanning {len(links)} URLs…")
         providers = {self.catalog[site][0]: self.provider_settings(site) for site, row in self.added_sites.items()
                      if row.host.checkState() == Qt.Checked and PROVIDERS[self.catalog[site][0]].supports_links}
         self.start(action="scan_links", links=links, profile=str(self.profiles.profile), providers=providers)
 
     def start_check_links(self, links):
-        self.done = ""
-        self.status.setText(f"Checking {len(links)} links…")
         self.start(action="check_links", links=links)
 
     def start_download_links(self, links):
@@ -1723,17 +1655,12 @@ class Window(QMainWindow):
             links = [url for url in links if link_site(QUrl(url).host()) not in disabled]
             if not links:
                 return
-        self.done = ""
-        self.total = len(links)
-        self.status.setText(f"Downloading links 0 / {self.total}")
         query = self.links.query.text().strip()
         self.remember_query(query)
         self.start(action="download_links", links=links, query=query, folder=self.path.text(),
                    folder_format=self.folder_format.text())
 
     def start_visit(self):
-        self.status.setText(f"Searching {self.provider.currentText()}…")
-        self.done = ""
         query = self.query.text().strip()
         if not self.web_mode:
             self.remember_query(query)
@@ -1744,53 +1671,209 @@ class Window(QMainWindow):
         self.start(action="visit", jobs=jobs, query=query, limit=self.limit.value(),
                    total_limit=self.total_limit.value())
 
-    def proceed(self, action):
-        self.cancel.hide()
+    def proceed(self):
         self.index.setEnabled(False)
-        self.status.setText({"index": "Indexing…", "cancel": "Closing…"}[action])
-        self.log(self.status.text())
-        if action == "cancel":
-            self.done = ""
-        else:
-            self.meter.reset()
-        self.process.write((action + "\n").encode())
+        self.discovery.progress.message = "Indexing"
+        self.discovery.progress.refresh()
+        self.discovery.process.write(b"index\n")
 
     def start_download(self):
-        self.pending = {item.data(Qt.UserRole): item for item in self.grid.selectedItems()}
-        self.total = len(self.pending)
-        self.skipped = 0
-        self.status.setText(f"Downloading 0 / {self.total}")
-        self.done = ""
-        self.start(action="download", search=self.search, ids=list(self.pending),
+        ids = [item.data(Qt.UserRole) for item in self.grid.selectedItems()]
+        self.start(action="download", search=self.search, ids=ids,
                    folder=self.path.text(), folder_format=self.folder_format.text())
+
+    def closeEvent(self, event):
+        if self.temporary_profile is None:
+            self.settings.setValue("geometry", self.saveGeometry())
+            self.settings.sync()
+        self.waiting.clear()
+        self.link_timer.stop()
+        self.jobs.finish()
+        for slot in self.slots:
+            slot.row.finish()
+            if slot.active:
+                slot.stop()
+                for process in [slot.process, *slot.extra_workers]:
+                    process.waitForFinished()
+            slot.flags.close()
+        logger.removeHandler(self.activity_handler)
+        self.db.close()
+        if self.temporary_profile is not None:
+            self.temporary_profile.cleanup()
+        event.accept()
+
+
+class Job:
+    """Own a task row and its processes for the duration of one job at a time."""
+
+    def __init__(self, window, layout):
+        self.window = window
+        self.active = self.loading_profile = False
+        self.process = QProcess(window)
+        self.extra_workers = []
+        self.connect_worker(self.process)
+        self.row = QueueRow(layout, self.pause, self.stop, self.clear)
+        self.progress = self.row.bar
+        self.control = uuid4().hex
+        self.flags = mmap(-1, 2, tagname=self.control)
+
+    def connect_worker(self, process):
+        process.readyReadStandardOutput.connect(lambda: self.events(process))
+        process.readyReadStandardError.connect(lambda: self.stderr(process))
+        process.finished.connect(lambda code: self.flush_stderr(process))
+        process.finished.connect(self.worker_finished)
+
+    def start(self, job):
+        self.active = True
+        self.action = job["action"]
+        self.job_started = monotonic()
+        self.done = ""
+        self.stopping = False
+        self.flags[:] = bytes(2)
+        self.session = None
+        self.loading_profile = self.action == "download" and "state" not in job
+        self.exit_code = 0
+        self.remaining = 1
+        self.total = 0
+        if self.action == "visit":
+            self.active_site = None
+            self.unvisited = job.pop("hosts")
+            self.web = job.pop("web")
+            self.visit_count = 0
+            self.visit_stderr = ""
+        if self.action == "search_forums":
+            self.forum_sites = job.pop("sites")
+            self.query = job.pop("history_query")
+            self.window.forums.reset()
+        if self.action in ("scan_links", "check_links"):
+            self.inputs = job.pop("inputs")
+            self.query = job.pop("history_query")
+            if self.inputs != self.window.links.inputs:
+                self.window.links.input.setPlainText("\n".join(self.inputs))
+            if self.action == "check_links":
+                self.window.links.urls = job["links"]
+            if self.action == "scan_links":
+                self.window.link_scan_id = None
+                self.window.links.show_scanned([])
+        if self.action == "download":
+            self.search_id = job["search"]
+            self.pending = set(job["ids"])
+            self.total = len(self.pending)
+            self.skipped = 0
+        if "links" in job:
+            self.total = len(job["links"])
+        label = {"visit": "Searching", "search_forums": "Searching forums", "browser": "Chrome",
+                 "download": "Downloading images", "download_links": "Downloading links",
+                 "scan_links": "Scanning URLs", "check_links": "Checking links"}[self.action]
+        self.row.begin(label, self.total)
+        self.row.clear.setEnabled(self.action != "browser")
+        logger.info(f"[{self.action}] Started")
+        if self.action == "download_links":
+            threads = job.pop("threads")
+            per_host = job.pop("threads_per_host")
+            links = job.pop("links")
+            self.link_queue = LinkQueue(links, threads, per_host)
+            self.remaining = self.link_queue.workers
+            hosts = link_directories(links, job.pop("folder"), job.pop("folder_format"),
+                                     job.pop("query"), NameOptions(**job["names"]))
+            job["directories"] = {host: str(path) for host, path in hosts.items()}
+            self.link_failures = 0
+            self.link_count = 0
+            self.files_saved = self.files_skipped = 0
+            self.window.link_activity.show()
+            self.link_directories = set()
+            for _ in range(self.remaining - 1):
+                process = QProcess(self.window)
+                self.connect_worker(process)
+                self.extra_workers.append(process)
+            logger.info(f"[gallery-dl] links={self.total} hosts={len(hosts)} "
+                     f"workers={self.remaining}/{threads} per_host={per_host}")
+            self.window.link_activity.clear()
+            for process in [self.process, *self.extra_workers]:
+                process.worker_number = self.window.link_activity.count() + 1
+                self.window.link_activity.addItem("")
+                self.start_worker(process, job)
+                self.assign_link(process)
+            activity = self.window.link_activity
+            activity.setFixedHeight(activity.sizeHintForRow(0) * min(self.remaining, 3) + 2 * activity.frameWidth())
+            self.refresh_link_progress()
+            self.window.link_timer.start()
+        else:
+            self.start_worker(self.process, job)
+
+    def assign_link(self, process):
+        process.sleep_until = 0
+        process.waiting = bool(self.flags[PAUSED] and self.link_queue.ready)
+        if process.waiting:
+            return
+        url = self.link_queue.take()
+        if url is None:
+            # Only a worker already on a capped host can free its next slot.
+            process.detail = "Finished"
+            process.closeWriteChannel()
+            return
+        process.last_activity = monotonic()
+        process.detail = f"Starting {url}"
+        process.write((json.dumps(url) + "\n").encode())
+
+    def start_worker(self, process, job):
+        process.decoder = codecs.getincrementaldecoder("utf-8")()
+        process.stderr_tail = ""
+        if hasattr(sys, "frozen"):
+            process.start(str(Path(sys.executable).with_name("ImageGopherWorker.exe")), [])
+        else:
+            process.start(sys.executable, ["-X", "utf8", "-u", "-m", "imagegopher.worker"])
+        process.write((json.dumps(dict(job, root=str(self.window.root), control=self.control)) + "\n").encode())
+
+    def pause(self):
+        paused = self.row.pause.isChecked() or self.window.jobs.pause.isChecked()
+        self.row.set_paused(paused)
+        self.flags[PAUSED] = paused
+        if not paused and self.action == "download_links":
+            for process in [self.process, *self.extra_workers]:
+                if process.waiting:
+                    self.assign_link(process)
+
+    def clear(self):
+        self.flags[CLEARED] = 1
+        self.row.clear.setEnabled(False)
+        if self.action == "visit" and self.window.index.isEnabled():
+            self.window.index.setEnabled(False)
+            self.process.write(b"cancel\n")
+        if self.action == "download_links":
+            self.link_queue.pending.clear()
+            self.link_queue.ready.clear()
+            self.total = self.link_count + sum(self.link_queue.active.values())
+            self.progress.setMaximum(self.total)
+            for process in [self.process, *self.extra_workers]:
+                if process.waiting:
+                    self.assign_link(process)
+        elif self.action in ("scan_links", "check_links"):
+            self.progress.setMaximum(min(self.total, self.progress.completed + 1))
+        self.progress.refresh()
+
+    def stop(self):
+        self.stopping = True
+        self.row.setEnabled(False)
+        for process in [self.process, *self.extra_workers]:
+            process.kill()
 
     def refresh_link_progress(self):
         now = monotonic()
-        minutes, seconds = divmod(int(now - self.link_started), 60)
-        stats = (
-            f"{self.files_saved:,} saved - {self.files_skipped:,} skipped - "
-            f"{self.link_failures} failed links - {minutes:02}:{seconds:02}")
-        self.link_samples.append((now, self.link_count))
-        while self.link_samples[1][0] <= now - 30:
-            self.link_samples.popleft()
-        since, previous = self.link_samples[0]
-        if now > since:
-            rate = (self.link_count - previous) / (now - since)
-            stats += f" - {rate:.2f} links/s"
-            if rate:
-                remaining = (self.total - self.link_count) / rate
-                stats += f" - ETA {tqdm.format_interval(round(remaining))}"
-        self.progress_text.setText(stats)
+        detail = f"{self.files_saved:,} saved   {self.files_skipped:,} skipped   {self.link_failures} failed"
+        self.progress.report(self.link_count, detail)
+        if self.flags[PAUSED]:
+            return
         for i, process in enumerate([self.process, *self.extra_workers]):
             idle = int(now - process.last_activity)
             detail = process.detail
             if process.sleep_until > now:
                 remaining = ceil(process.sleep_until - now)
-                detail = f"{process.sleep_reason} pause - {remaining}s left - {detail}"
+                detail = f"{process.sleep_reason} pause   {remaining}s left   {detail}"
             elif idle >= 3 and process.state() == QProcess.Running:
-                detail = f"{detail} - No update for {idle}s"
-            item = self.link_activity.item(i)
-            item.setText(f"Worker {i + 1} - {detail}")
+                detail = f"{detail}   No update for {idle}s"
+            item = self.window.link_activity.item(i)
+            item.setText(f"Worker {i + 1}   {detail}")
             item.setToolTip(detail)
 
     def link_activity_event(self, process, kind, data):
@@ -1803,12 +1886,12 @@ class Window(QMainWindow):
             process.warnings = process.errors = 0
             process.saved = process.skipped = 0
             process.detail = f"Extracting {url}"
-            self.log(f"{process.log_context} Extracting - {url}")
+            logger.info(f"{process.log_context} Extracting - {url}")
         elif kind == "extract_request":
             process.requests += 1
-            process.detail = f"Request #{process.requests} to {data[0]} - {process.link_url}"
+            process.detail = f"Request #{process.requests} to {data[0]}   {process.link_url}"
         elif kind == "extract_response":
-            process.detail = f"Processing response #{process.requests} - {process.link_url}"
+            process.detail = f"Processing response #{process.requests}   {process.link_url}"
         elif kind == "extract_sleep":
             reason, process.sleep_until = data
             process.sleep_reason = "API" if reason == "api" else reason.capitalize()
@@ -1822,7 +1905,7 @@ class Window(QMainWindow):
             size = f"{received / 1048576:.2f} MiB"
             if total:
                 size += f" of {total / 1048576:.2f} MiB ({received * 100 // total}%)"
-            process.detail = f"{size} - {speed / 1024:,.0f} KiB/s - {process.filename}"
+            process.detail = f"{size}   {speed / 1024:,.0f} KiB/s   {process.filename}"
         elif kind == "file_saved":
             self.files_saved += 1
             process.saved += 1
@@ -1835,15 +1918,26 @@ class Window(QMainWindow):
     def events(self, process):
         while process.canReadLine():
             kind, *data = json.loads(bytes(process.readLine()))
-            if kind == "log":
-                self.log(data[0])
+            if kind == "session":
+                self.session = data[0]
+                self.window.schedule()
+            elif kind == "profile_released":
+                self.loading_profile = False
+                self.window.schedule()
+            elif kind == "queue_size":
+                self.progress.setMaximum(data[0])
+                self.progress.refresh()
+            elif kind == "check_progress":
+                self.progress.report(data[0])
+            elif kind == "log":
+                logger.info(data[0])
             elif kind == "diagnostic":
                 level, source, message = data
                 process.last_activity = monotonic()
                 summary = message.partition("\n")[0]
                 if process.requests:
-                    summary += f" - Request #{process.requests:,}"
-                process.detail = f"{summary} - {process.link_url}"
+                    summary += f"   Request #{process.requests:,}"
+                process.detail = f"{summary}   {process.link_url}"
                 if level >= logging.ERROR:
                     process.errors += 1
                 else:
@@ -1852,8 +1946,8 @@ class Window(QMainWindow):
                     logger.log(level, "%s [%s] %s", process.log_context, source, line)
             elif kind == "verification":
                 pid, host = data
-                self.log(f"{host} needs verification in Chrome.")
-                self.verification.show_for(pid, host, f"Complete the verification prompt for {host} in Chrome.")
+                logger.info(f"{host} needs verification in Chrome.")
+                self.window.verification.show_for(pid, host, f"Complete the verification prompt for {host} in Chrome.")
             elif kind in ("google_verification", "yandex_verification", "forum_verification", "scrolller_verification"):
                 provider, instruction = {
                     "google_verification": ("Google Images", "Complete Google's prompt in Chrome."),
@@ -1861,40 +1955,40 @@ class Window(QMainWindow):
                     "forum_verification": (FAMOUSBOARD, "Complete the CAPTCHA in Chrome, then click Search Now."),
                     "scrolller_verification": (SCROLLLER, "Complete Scrolller's human verification in Chrome."),
                 }[kind]
-                self.log(f"{provider} needs verification in Chrome.")
-                self.verification.show_for(data[0], provider, instruction)
+                logger.info(f"{provider} needs verification in Chrome.")
+                self.window.verification.show_for(data[0], provider, instruction)
             elif kind in ("verified", "google_verified", "yandex_verified", "forum_submitted", "scrolller_verified"):
-                self.verification.close()
+                self.window.verification.close()
             elif kind == "forums":
-                self.forums.append_results(data[0])
-                self.done = self.forums.summary.text()
+                self.window.forums.append_results(data[0])
+                self.done = self.window.forums.summary.text()
+                count = len(self.window.forums.entries)
+                self.progress.report(count, f"{count:,} results")
             elif kind == "scan_progress":
                 completed, total, pages, checked, supported = data
-                self.progress.setMaximum(total)
-                self.progress.setValue(completed)
-                detail = f"URL {completed + 1}/{total}"
-                if pages:
-                    detail += f" - {pages:,} {'page' if pages == 1 else 'pages'} scanned"
-                self.progress_text.setText(f"{detail} - {checked:,} unique links checked - {supported:,} supported")
+                if self.flags[CLEARED]:
+                    total = completed + 1
+                detail = f"{pages:,} pages scanned   " if pages else ""
+                self.progress.report(completed, f"{detail}{checked:,} checked   {supported:,} supported", total)
             elif kind == "scan_links_batch":
-                self.links.append_scanned(data[0])
-                self.record_scan_progress(kind)
+                self.window.links.append_scanned(data[0])
+                self.window.record_scan_progress(kind)
             elif kind == "scanned":
-                self.progress.setValue(self.progress.maximum())
-                self.progress_text.setText(self.links.summary.text())
-                self.record_scan_progress(kind)
+                self.progress.report(self.progress.maximum(), self.progress.detail)
+                if not self.flags[CLEARED]:
+                    self.window.record_scan_progress(kind)
             elif kind == "checked":
-                self.links.show_checked(data[0])
-                self.save_scan(kind, data[0])
-                self.done = self.links.summary.text()
+                self.window.links.show_checked(data[0])
+                self.window.save_scan(kind, data[0], self.query, self.inputs)
+                self.done = self.window.links.summary.text()
             elif kind in ("link_start", "extract_request", "extract_response", "extract_sleep",
                           "extract_resume", "file_start", "file_progress", "file_saved", "file_skipped"):
                 self.link_activity_event(process, kind, data)
             elif kind == "link_complete":
                 number, url, status, elapsed = data
                 site = link_site(urlsplit(url).hostname)
-                if site in self.added_sites:
-                    self.set_last_used(site, date.today().isoformat())
+                if site in self.window.added_sites:
+                    self.window.set_last_used(site, date.today().isoformat())
                 outcome = "Failed" if status else "Completed"
                 process.detail = (f"{outcome} - elapsed={elapsed:.3f}s saved={process.saved} "
                                   f"skipped={process.skipped} warnings={process.warnings} "
@@ -1906,81 +2000,84 @@ class Window(QMainWindow):
                     self.assign_link(process)
                 if status:
                     self.link_failures += 1
-                self.progress.setValue(self.link_count)
+                self.refresh_link_progress()
                 self.done = (f"Processed {self.link_count} of {self.total} links - Failed {self.link_failures}"
                              f" - {self.files_saved} files saved - {self.files_skipped} skipped")
-                self.status.setText(self.done)
             elif kind == "provider":
                 self.active_site = data[0]
                 self.document_status = None
                 self.unvisited.remove(self.active_site)
-                self.status.setText(f"Searching {data[0]}…")
-                self.log(self.status.text())
+                self.progress.message = f"Searching {data[0]}"
+                self.progress.refresh()
+                logger.info(self.progress.message)
             elif kind == "document_status":
                 self.document_status = data[0]
             elif kind == "provider_complete":
-                self.set_last_used(data[0], date.today().isoformat())
+                self.window.set_last_used(data[0], date.today().isoformat())
                 self.active_site = None
             elif kind == "directory":
                 if self.action == "download_links":
                     if data[0] in self.link_directories:
                         continue
                     self.link_directories.add(data[0])
-                self.log(f"Folder: {data[0]}")
-                self.folder.setEnabled(True)
+                logger.info(f"Folder: {data[0]}")
+                self.window.folder.setEnabled(True)
             elif kind == "indexing":
-                self.status.setText(f"Waiting for {data[0]}…")
-                self.log(self.status.text())
+                self.progress.message = f"Indexing {data[0]}"
+                self.progress.refresh()
+                logger.info(self.progress.message)
             elif kind == "ready":
-                self.cancel.show()
-                self.status.setText("Browser open")
-                self.log(self.status.text())
-                self.index.setEnabled(True)
+                if self.flags[CLEARED]:
+                    process.write(b"cancel\n")
+                    continue
+                self.progress.message = "Browser open"
+                self.progress.refresh()
+                logger.info(self.progress.message)
+                self.window.index.setEnabled(True)
             elif kind == "search":
-                self.add_search(self.db.execute("SELECT * FROM searches WHERE id=?", data).fetchone())
-                self.history.setCurrentIndex(-1)
-                self.search = data[0]
-                self.result_web = self.web_mode
-                self.only_links.setVisible(self.result_web)
-                self.grid.clear()
-                self.update_actions()
+                self.window.add_search(self.window.db.execute("SELECT * FROM searches WHERE id=?", data).fetchone())
+                self.window.history.setCurrentIndex(-1)
+                self.window.search = data[0]
+                self.window.result_web = self.web
+                self.window.only_links.setVisible(self.window.result_web)
+                self.window.grid.clear()
+                self.window.update_actions()
             elif kind == "image":
                 self.visit_count += 1
-                self.meter.update()
-                image = self.db.execute("SELECT * FROM images WHERE id=?", data).fetchone()
-                self.add_image(image)
-                if self.capability == "Search":
-                    entry = self.history_list.itemWidget(self.history_list.item(0))
-                    entry.findChild(QLabel, "results").setText(f"{self.grid.count():,}")
-                self.log(f"Indexed {self.grid.count()} - {image['url']}")
-                self.update_actions()
-                self.status.setText(f"{self.grid.count()} images indexed")
+                image = self.window.db.execute("SELECT * FROM images WHERE id=?", data).fetchone()
+                self.window.add_image(image)
+                if self.window.capability == "Search":
+                    entry = self.window.history_list.itemWidget(self.window.history_list.item(0))
+                    entry.findChild(QLabel, "results").setText(f"{self.window.grid.count():,}")
+                logger.info(f"Indexed {self.window.grid.count()} - {image['url']}")
+                self.window.update_actions()
+                self.progress.report(self.visit_count, f"{self.visit_count:,} indexed")
             elif kind == "indexed":
-                if data[0] == 0:
-                    self.search = None
-                    self.history.setCurrentIndex(-1)
-                    self.grid.clear()
-                    self.update_actions()
+                if data[0] == 0 and not self.flags[CLEARED]:
+                    self.window.search = None
+                    self.window.history.setCurrentIndex(-1)
+                    self.window.grid.clear()
+                    self.window.update_actions()
                 self.done = f"Indexed {data[0]} images"
             elif kind in ("saved", "skipped"):
-                item = self.pending.pop(data[0])
-                self.meter.update()
-                self.progress.setValue(self.meter.n)
+                self.pending.remove(data[0])
                 if kind == "saved":
-                    self.mark_saved(item, data[1])
-                    self.log(f"Saved {data[1]}")
-                    self.update_actions()
+                    if self.window.search == self.search_id:
+                        for i in range(self.window.grid.count()):
+                            item = self.window.grid.item(i)
+                            if item.data(Qt.UserRole) == data[0]:
+                                self.window.mark_saved(item, data[1])
+                                break
+                    logger.info(f"Saved {data[1]}")
+                    self.window.update_actions()
                 else:
                     self.skipped += 1
-                    self.log(f"Skipped ({data[1]}) - {data[2]}")
-                self.status.setText(f"Downloading {self.total - len(self.pending)} / {self.total}")
+                    logger.info(f"Skipped ({data[1]}) - {data[2]}")
+                self.progress.report(self.total - len(self.pending), f"{self.skipped} skipped")
             elif kind == "downloaded":
-                self.done = f"Saved {self.total - self.skipped} to {data[0]}"
+                self.done = f"Saved {self.total - len(self.pending) - self.skipped} to {data[0]}"
                 if self.skipped:
                     self.done += f" - Skipped {self.skipped}"
-
-    def log(self, text):
-        logger.info(text)
 
     def stderr(self, process):
         text = process.decoder.decode(bytes(process.readAllStandardError()))
@@ -2011,78 +2108,64 @@ class Window(QMainWindow):
 
     def finished(self, code):
         if self.action == "search_forums" and self.done:
-            self.db.execute("""
+            self.window.db.execute("""
                 INSERT INTO scans(capability, operation, query, inputs, urls)
                 VALUES('Forums', ?, ?, ?, ?)""",
-                (", ".join(self.forum_sites.values()), self.forums.query.text().strip(),
-                 json.dumps(list(self.forum_sites)), json.dumps(self.forums.entries)))
-            self.trim_scans("Forums", self.history_limit.value())
+                (", ".join(self.forum_sites.values()), self.query,
+                 json.dumps(list(self.forum_sites)), json.dumps(self.window.forums.entries)))
+            self.window.trim_scans("Forums", self.window.history_limit.value())
         if self.action == "scan_links":
-            self.links.show_scanned(self.links.urls)
-            self.detect_link_providers()
-            self.done = self.links.summary.text()
-            if self.capability == "Links":
-                self.populate_history()
+            self.window.links.show_scanned(self.window.links.urls)
+            self.window.detect_link_providers()
+            self.done = self.window.links.summary.text()
+            if self.window.capability == "Links":
+                self.window.populate_history()
         if self.action == "download_links":
-            self.link_timer.stop()
+            self.window.link_timer.stop()
             del self.link_queue
-            self.link_activity.hide()
-        if self.action in ("scan_links", "download_links"):
-            self.progress.resetFormat()
-        if self.meter is not None:
-            self.log(str(self.meter))
-            self.meter.close()
-            self.meter = None
-        self.progress.hide()
-        self.progress_text.hide()
-        self.stop.setEnabled(False)
-        self.links.stop.setEnabled(False)
-        self.forums.stop.setEnabled(False)
+            self.window.link_activity.hide()
+        logger.info(self.progress.text())
+        self.row.finish()
+        self.session = None
+        self.loading_profile = False
+        self.active = False
         if self.action == "visit":
-            self.trim_history(self.history_limit.value())
-        self.controls(False)
+            self.window.index.setEnabled(False)
+        self.window.completed_jobs += 1
         if self.action == "scan_links" and (self.stopping or code):
             reason = "Stopped" if self.stopping else f"Worker exit code {code}"
-            self.status.setText(f"{reason} - {len(self.links.urls)} supported links retained")
+            self.window.status.setText(f"{reason} - {len(self.window.links.urls)} supported links retained")
         elif self.stopping:
-            self.status.setText("Stopped")
+            self.window.status.setText("Stopped")
         elif self.action == "visit" and code:
             # Playwright preview requests bypass the page's document response events.
             http_error = re.search(r"APIRequestContext\.get: (401|404)\b", self.visit_stderr)
             if self.active_site and self.document_status not in (401, 404) and not http_error:
-                self.set_last_used(self.active_site, "failing")
+                self.window.set_last_used(self.active_site, "failing")
             location = f" at {self.active_site}" if self.active_site else ""
-            self.status.setText(f"Search stopped{location} - {self.visit_count} indexed - Worker exit code {code}")
+            self.window.status.setText(f"Search stopped{location} - {self.visit_count} indexed - Worker exit code {code}")
             if self.unvisited:
-                self.log("Not searched: " + ", ".join(self.unvisited))
+                logger.info("Not searched: " + ", ".join(self.unvisited))
         elif self.action == "download" and code:
             saved = self.total - len(self.pending) - self.skipped
-            self.status.setText(f"Download stopped - {saved} saved - {self.skipped} skipped - "
+            self.window.status.setText(f"Download stopped - {saved} saved - {self.skipped} skipped - "
                                 f"{len(self.pending)} pending - Worker exit code {code}")
         elif self.action == "download_links" and code:
-            self.status.setText(f"{self.done} - Worker exit code {code}")
+            self.window.status.setText(f"{self.done} - Worker exit code {code}")
         else:
-            self.status.setText(self.done if code == 0 else f"Worker exit code {code}")
+            self.window.status.setText(self.done if code == 0 else f"Worker exit code {code}")
         elapsed = monotonic() - self.job_started
         logger.log(logging.ERROR if code and not self.stopping else logging.INFO,
-                   "[%s] Finished - elapsed=%.3fs exit=%d - %s", self.action, elapsed, code, self.status.text())
-        if self.action == "scan_links" and not self.stopping and self.links.auto_download.isChecked():
-            if self.links.download.isEnabled():
-                self.links.download.click()
-            elif self.links.urls and not self.links.has_folder:
-                self.status.setText("Choose a download folder, then click Download.")
+                   "[%s] Finished - elapsed=%.3fs exit=%d - %s", self.action, elapsed, code, self.window.status.text())
+        if (self.action == "scan_links" and not self.stopping and not self.flags[CLEARED]
+                and self.window.links.auto_download.isChecked()):
+            self.window.update_actions()
+            if self.window.links.download.isEnabled():
+                self.window.links.download.click()
+            elif self.window.links.urls and not self.window.links.has_folder:
+                self.window.status.setText("Choose a download folder, then click Download.")
 
-    def closeEvent(self, event):
-        if self.temporary_profile is None:
-            self.settings.setValue("geometry", self.saveGeometry())
-            self.settings.sync()
-        for process in [self.process, *self.extra_workers]:
-            process.close()
-        logger.removeHandler(self.activity_handler)
-        self.db.close()
-        if self.temporary_profile is not None:
-            self.temporary_profile.cleanup()
-        event.accept()
+        self.window.schedule()
 
 
 def main():

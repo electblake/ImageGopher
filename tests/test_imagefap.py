@@ -77,7 +77,7 @@ class ImageFapTests(unittest.TestCase):
         with browser.browser_context(window.profiles.profile, headless=True) as context:
             context.route(SITES[IMAGEFAP] + "gallery.php*", render)
             window.refresh_session()
-            with patch.object(window, "start_worker") as start:
+            with patch.object(window.discovery, "start_worker") as start:
                 tab.search.click()
             job = start.call_args.args[1]
             job.pop("action")
@@ -93,8 +93,8 @@ class ImageFapTests(unittest.TestCase):
         process = Mock()
         process.canReadLine.side_effect = [True] * emit.call_count + [False]
         process.readLine.side_effect = [json.dumps(event.args).encode() for event in emit.call_args_list]
-        window.events(process)
-        window.worker_finished(0)
+        window.discovery.events(process)
+        window.discovery.worker_finished(0)
         galleries = [SITES[IMAGEFAP] + f"gallery.php?gid={n}" for n in (1, 2, 3)]
         self.assertEqual(tab.selected(), [*galleries, thread[0]])
         self.assertEqual(check_links(galleries), galleries)

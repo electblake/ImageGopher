@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added a jobs queue in **Activity**. Run a search or scan alongside a download and queue more work while they run.
+- Added **Pause**, **Resume**, **Stop** and **Clear** to the jobs queue and each active task queue. **Clear** removes waiting items and lets active work finish.
+
+### Changed
+
+- Moved progress controls from the tabs and status bar into **Activity**. Paused queues stay visible until they finish or stop.
+- Moved activity, counts, throughput, elapsed time and ETA inside progress bars, including those in **Check for updates**.
+
 ## [0.11.1] - 2026-12-19
 
 ### Changed
