@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright
 from PySide6.QtCore import QBuffer, QIODevice, Qt, QUrl
 from PySide6.QtGui import QColor, QPalette, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QListWidget
+from PySide6.QtWidgets import QApplication, QPushButton, QListWidget
 
 from imagegopher.app import Window
 from imagegopher.provider.web import WebPage
@@ -44,19 +44,20 @@ class ThumbnailTests(unittest.TestCase):
         self.window.layout_mode.setCurrentText("Masonry")
         self.window.web_mode = True
         db = self.window.db
-        db.execute("INSERT INTO searches (id, provider) VALUES (1, 'Web page')")
+        db.execute("INSERT INTO searches (id, query, provider) VALUES (1, 'example', 'Web page')")
         db.executemany("""
             INSERT INTO images (search_id, url, source, width, height, preview, linked)
             VALUES (1, ?, 'https://example.org/', 500, 500, X'', ?)""",
             [(f"https://example.org/{i}", flag) for i, flag in enumerate(linked)])
-        self.window.history.addItem("example", 1)
-        self.window.history.setCurrentIndex(0)
-        self.window.load_history.click()
+        self.window.populate_history()
+        rows = self.window.history_list
+        restore = rows.itemWidget(rows.item(0)).findChildren(QPushButton)[0]
+        restore.click()
         self.grid.selectAll()
         self.window.only_links.click()
         self.assertEqual(self.grid.selectedItems(), [self.grid.item(1)])
         self.assertTrue(self.window.select_none.isEnabled())
-        self.window.load_search(0)
+        restore.click()
         self.assertEqual(self.window.layout_mode.currentText(), "Masonry")
         self.app.processEvents()
         self.assertEqual(self.grid.visualItemRect(self.grid.item(1)).topLeft().manhattanLength(), 0)

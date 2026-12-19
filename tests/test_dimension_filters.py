@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 
 from imagegopher.app import Window
 from imagegopher.thumbnails import SAVED_ROLE
@@ -79,9 +79,10 @@ class DimensionFilterTests(unittest.TestCase):
         self.width.minimum.click()
         self.height.maximum.click()
         self.window.layout_mode.setCurrentText("Masonry")
-        self.window.history.addItem("test", 1)
-        self.window.history.setCurrentIndex(0)
-        self.window.load_history.click()
+        self.window.populate_history()
+        rows = self.window.history_list
+        restore = rows.itemWidget(rows.item(0)).findChildren(QPushButton)[0]
+        restore.click()
         self.assertEqual(self.visible(), [0])
         self.assertTrue(self.grid.item(0).data(SAVED_ROLE))
         self.assertFalse(self.window.select_all.isEnabled())

@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton
+from PySide6.QtWidgets import QApplication, QComboBox, QDockWidget, QLabel, QPushButton
 
 from imagegopher.app import Window
 from imagegopher.library import library
@@ -50,7 +50,7 @@ class HistoryTests(unittest.TestCase):
         labels = entry.findChildren(QLabel)
         self.assertEqual(len(labels), 3)
         self.assertEqual(labels[0].toolTip(), f"{query} — 2026-12-13 17:20")
-        self.assertEqual(self.window.history.itemText(0), labels[0].toolTip())
+        self.assertEqual(rows.item(0).data(Qt.UserRole + 1), 22)
         self.assertLess(len(labels[0].text()), len(query))
         cells = labels + self.row_buttons(0)
         for left, right in zip(cells, cells[1:]):
@@ -93,6 +93,54 @@ class HistoryTests(unittest.TestCase):
         self.addCleanup(db.close)
         row, = db.execute("SELECT capability, operation, inputs, urls FROM scans")
         self.assertEqual(tuple(row), ("Links", "Scan", '["profile"]', '["gallery"]'))
+
+    def reopen(self):
+        self.window.close()
+        self.window = Window()
+        self.addCleanup(self.window.close)
+        self.window.show()
+        self.app.processEvents()
+        return self.window
+
+    def test_dock_positions_sizes_and_visibility_survive_restart(self):
+        w = self.window
+        w.show()
+        self.app.processEvents()
+        w.addDockWidget(Qt.RightDockWidgetArea, w.providers_dock)
+        w.addDockWidget(Qt.LeftDockWidgetArea, w.downloads_dock)
+        w.resizeDocks([w.providers_dock, w.downloads_dock], [330, 380], Qt.Horizontal)
+        w.resizeDocks([w.providers_dock, w.downloads_dock], [381, 424], Qt.Vertical)
+        w.activity_dock.hide()
+        self.app.processEvents()
+        before = [w.providers_dock.geometry(), w.downloads_dock.geometry()]
+        self.assertEqual(len({dock.objectName() for dock in w.findChildren(QDockWidget)}), 5)
+        w = self.reopen()
+        self.assertEqual(w.dockWidgetArea(w.providers_dock), Qt.RightDockWidgetArea)
+        self.assertEqual(w.dockWidgetArea(w.downloads_dock), Qt.LeftDockWidgetArea)
+        self.assertEqual([w.providers_dock.geometry(), w.downloads_dock.geometry()], before)
+        self.assertTrue(w.activity_dock.isHidden())
+        self.assertFalse(w.activity_dock.toggleViewAction().isChecked())
+
+    def test_dock_tab_groups_survive_restart_and_remain_switchable(self):
+        w = self.window
+        w.show()
+        w.tabifyDockWidget(w.providers_dock, w.history_dock)
+        w.tabifyDockWidget(w.downloads_dock, w.profiles)
+        w.history_dock.raise_()
+        w.profiles.raise_()
+        self.app.processEvents()
+        w = self.reopen()
+        for first, second in ((w.providers_dock, w.history_dock), (w.downloads_dock, w.profiles)):
+            self.assertEqual(w.tabifiedDockWidgets(first), [second])
+            self.assertEqual(w.tabifiedDockWidgets(second), [first])
+            self.assertFalse(second.visibleRegion().isEmpty())
+            first.raise_()
+            self.app.processEvents()
+            self.assertFalse(first.visibleRegion().isEmpty())
+            self.assertTrue(second.visibleRegion().isEmpty())
+            second.raise_()
+            self.app.processEvents()
+            self.assertFalse(second.visibleRegion().isEmpty())
 
     def test_search_limits_persist_across_restarts(self):
         self.assertEqual(self.window.limit.value(), 500)
@@ -144,7 +192,7 @@ class HistoryTests(unittest.TestCase):
             QTest.keyClick(completer.popup(), Qt.Key_Return)
             self.assertEqual(field.text(), "Summer lake")
             self.assertEqual(reopened.query.text(), reopened.links.query.text())
-        self.assertEqual(reopened.history.currentIndex(), -1)
+        self.assertIsNone(reopened.search)
         reopened.tabs.setCurrentWidget(reopened.search_tab)
         reopened.clear_history.click()
         self.assertEqual(reopened.query_history.rowCount(), 0)
@@ -193,31 +241,36 @@ class HistoryTests(unittest.TestCase):
         reopened.tabs.setCurrentWidget(reopened.search_tab)
         self.assertEqual(rows.count(), 1)
         reopened.sites.item(0, 0).setCheckState(Qt.Unchecked)
-        reopened.load_search(0)
+        rows.itemWidget(rows.item(0)).findChildren(QPushButton)[0].click()
         self.assertEqual(reopened.grid.count(), 1)
 
-    def test_history_selection_waits_for_load(self):
+    def test_only_history_restores_a_search(self):
         window = self.window
-        self.assertEqual(window.history.currentIndex(), -1)
-        self.assertEqual(window.history.placeholderText(), "Select from History")
-        self.assertFalse(window.load_history.isEnabled())
-        self.assertEqual(window.grid.count(), 0)
+        self.assertEqual(set(window.search_tab.findChildren(QComboBox)), {window.provider, window.layout_mode})
+        self.assertNotIn("Load", [button.text() for button in window.tabs.findChildren(QPushButton)])
         window.query.setText("draft")
-        window.history.setCurrentIndex(1)
-        window.history.activated.emit(1)
+        window.history_filter.setText("20")
         self.assertEqual(window.query.text(), "draft")
         self.assertEqual(window.grid.count(), 0)
-        window.load_history.click()
+        restore, delete = self.row_buttons(1)
+        self.assertEqual(restore.toolTip(), "Load history entry and results")
+        self.assertEqual(restore.accessibleName(), restore.toolTip())
+        icon = restore.icon().pixmap(32).toImage()
+        self.assertFalse(icon.isNull())
+        self.assertEqual(icon.pixelColor(0, 0).alpha(), 0)
+        self.assertTrue(any(icon.pixelColor(x, 16).alpha() for x in range(32)))
+        self.assertEqual(delete.accessibleName(), "Delete")
+        with patch.object(window, "start") as start:
+            restore.click()
+            start.assert_not_called()
         self.assertEqual(window.query.text(), "20")
         self.assertEqual(window.grid.item(0).data(Qt.UserRole), 20)
-        window.history.setCurrentIndex(0)
         self.assertEqual(window.search, 20)
-        self.assertEqual(window.query.text(), "20")
         window.provider.setCurrentIndex(1)
-        self.assertEqual(window.history.currentIndex(), -1)
+        self.assertIsNone(window.search)
         self.assertEqual(window.grid.count(), 0)
 
-    def test_dock_load_and_delete_track_loaded_and_pending_searches(self):
+    def test_dock_load_and_delete_track_saved_search_ids(self):
         window = self.window
         self.assertEqual(window.history_list.count(), 20)
         window.edit_provider("kagi.com")
@@ -225,18 +278,15 @@ class HistoryTests(unittest.TestCase):
         window.tabs.tabBar().moveTab(0, 2)
         self.row_buttons(1)[0].click()
         self.assertIs(window.tabs.currentWidget(), window.search_tab)
-        self.assertEqual(window.history.currentData(), 20)
+        self.assertEqual(window.search, 20)
         self.assertEqual(window.query.text(), "20")
-        window.history.setCurrentIndex(0)
         self.row_buttons(0)[1].click()
-        self.assertEqual(window.history.currentIndex(), -1)
+        self.assertEqual(window.search, 20)
         self.assertEqual(window.grid.item(0).data(Qt.UserRole), 20)
-        window.history.setCurrentIndex(1)
         self.row_buttons(0)[1].click()
-        self.assertEqual(window.history.currentData(), 19)
+        self.assertIsNone(window.search)
         self.assertEqual(window.grid.count(), 0)
         self.assertEqual(window.history_list.count(), 18)
-        self.assertEqual(window.history.count(), 18)
         for table in ("searches", "images", "image_origins"):
             self.assertEqual(window.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 18)
         self.row_buttons(0)[0].click()
@@ -249,7 +299,7 @@ class HistoryTests(unittest.TestCase):
         with patch("imagegopher.app.user_config_path") as config:
             isolated = Window(no_profile=True)
             self.assertEqual(isolated.history_limit.value(), 20)
-            self.assertEqual(isolated.history.count(), 0)
+            self.assertEqual(isolated.history_list.count(), 0)
             self.assertEqual(isolated.query.text(), "")
             self.assertEqual(isolated.path.text(), "")
             self.assertEqual(isolated.profiles.base, isolated.root / "profiles")
@@ -263,25 +313,25 @@ class HistoryTests(unittest.TestCase):
         reopened = Window()
         self.addCleanup(reopened.close)
         self.assertEqual(reopened.history_limit.value(), 2)
-        self.assertEqual(reopened.history.count(), 2)
+        self.assertEqual(reopened.history_list.count(), 2)
         self.assertEqual(reopened.path.text(), "personal")
 
     def test_limit_keeps_newest_searches_and_persists(self):
         window = self.window
         self.assertEqual(window.history_limit.value(), 20)
-        self.assertEqual(window.history.count(), 20)
-        window.history.setCurrentIndex(19)
-        window.load_history.click()
+        self.assertEqual(window.history_list.count(), 20)
+        self.row_buttons(19)[0].click()
+        self.assertEqual(window.search, 2)
         window.history_limit.setValue(2)
-        self.assertEqual([window.history.itemData(i) for i in range(window.history.count())], [21, 20])
-        self.assertEqual(window.history.currentIndex(), -1)
+        self.assertEqual([window.history_list.item(i).data(Qt.UserRole + 1) for i in range(window.history_list.count())], [21, 20])
+        self.assertIsNone(window.search)
         self.assertEqual(window.grid.count(), 0)
         self.assertEqual(window.history_list.count(), 2)
         window.settings.sync()
         reopened = Window()
         self.addCleanup(reopened.close)
         self.assertEqual(reopened.history_limit.value(), 2)
-        self.assertEqual(reopened.history.count(), 2)
+        self.assertEqual(reopened.history_list.count(), 2)
 
     def test_completed_search_evicts_oldest_entry(self):
         window = self.window
@@ -299,18 +349,16 @@ class HistoryTests(unittest.TestCase):
                           (search["id"], "https://example.org/new"))
         window.db.commit()
         window.add_search(search)
-        window.history.setCurrentIndex(-1)
         window.discovery.finished(0)
-        self.assertEqual(window.history.count(), 20)
-        self.assertEqual(window.history.currentIndex(), -1)
-        self.assertEqual(window.history.itemData(0), search["id"])
-        self.assertEqual(window.history.itemData(19), 3)
+        self.assertEqual(window.history_list.count(), 20)
+        self.assertIsNone(window.search)
+        self.assertEqual(window.history_list.item(0).data(Qt.UserRole + 1), search["id"])
+        self.assertEqual(window.history_list.item(19).data(Qt.UserRole + 1), 3)
         self.assertTrue(window.clear_history.isEnabled())
 
     def test_clear_removes_results_and_origins(self):
         window = self.window
         window.clear_history.click()
-        self.assertEqual(window.history.count(), 0)
         self.assertEqual(window.history_list.count(), 0)
         self.assertEqual(window.grid.count(), 0)
         for table in ("searches", "images", "image_origins"):

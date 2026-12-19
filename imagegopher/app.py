@@ -18,7 +18,7 @@ from platformdirs import user_config_path
 from PySide6.QtCore import (
     QPoint, QProcess, QRegularExpression, QSettings, QSignalBlocker, QSize, QStringListModel, Qt, QTimer, QUrl, Signal,
 )
-from PySide6.QtGui import QRegularExpressionValidator
+from PySide6.QtGui import QIconEngine, QPen, QRegularExpressionValidator
 from PySide6.QtGui import QColor, QPainter, QAction, QActionGroup, QDesktopServices, QFontDatabase, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QSizePolicy, QStyle, QStyledItemDelegate,
@@ -112,6 +112,29 @@ def time_ago(created):
         if seconds >= duration:
             return f"{int(seconds // duration)}{unit} ago"
     return "just now"
+
+
+class RestoreIcon(QIconEngine):
+    def clone(self):
+        return RestoreIcon()
+
+    def pixmap(self, size, mode, state):
+        pixmap = QPixmap(size)
+        pixmap.fill(Qt.transparent)
+        with QPainter(pixmap) as painter:
+            self.paint(painter, pixmap.rect(), mode, state)
+        return pixmap
+
+    def paint(self, painter, rect, mode, state):
+        painter.save()
+        painter.translate(rect.topLeft())
+        painter.scale(rect.width() / 20, rect.height() / 20)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QApplication.palette().buttonText(), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawArc(3, 2, 16, 16, 195 * 16, 315 * 16)
+        painter.drawPolyline([QPoint(2, 3), QPoint(2, 8), QPoint(7, 8)])
+        painter.drawPolyline([QPoint(11, 6), QPoint(11, 10), QPoint(14, 12)])
+        painter.restore()
 
 
 class HistoryLabel(QLabel):
@@ -605,20 +628,11 @@ class Window(QMainWindow):
         self.index.hide()
         body.addLayout(row(self.provider, self.query, QLabel("Limit per site"), self.limit,
                            QLabel("Limit"), self.total_limit, self.visit, self.clear, self.index))
-        self.history = QComboBox()
         self.search = None
-        self.history.setPlaceholderText("Select from History")
-        self.history.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.load_history = button("Load", lambda: self.load_search(self.history.currentIndex()))
-        self.history.currentIndexChanged.connect(self.update_history_load)
         self.heading = QLabel()
         self.download = button("Download", self.start_download)
-        history = row(self.history, self.load_history, self.heading, self.download)
         self.only_links = QCheckBox("Only links")
         self.only_links.toggled.connect(self.filter_images)
-        history.insertWidget(3, self.only_links)
-        history.setStretch(0, 1)
-        body.addLayout(history)
         self.width_filter = DimensionFilter("Width")
         self.height_filter = DimensionFilter("Height")
         for dimension in (self.width_filter, self.height_filter):
@@ -635,6 +649,9 @@ class Window(QMainWindow):
         self.select_all, self.select_none, self.invert_selection = selection_buttons(
             controls, self.grid.selectAll, self.grid.clearSelection, self.grid.invert_selection)
         controls.addStretch()
+        controls.addWidget(self.only_links)
+        controls.addWidget(self.heading)
+        controls.addWidget(self.download)
         body.addLayout(controls)
         self.grid.itemSelectionChanged.connect(self.update_actions)
         self.grid.itemDoubleClicked.connect(self.open_source)
@@ -660,6 +677,7 @@ class Window(QMainWindow):
         self.setup_query_history()
         self.downloads_panel()
         self.profiles = BrowserProfiles(self)
+        self.profiles.setObjectName("browserProfiles")
         self.addDockWidget(Qt.RightDockWidgetArea, self.profiles)
         self.view_menu.addAction(self.profiles.toggleViewAction())
         self.profiles.open_requested.connect(lambda path: self.open_browser("about:blank", path))
@@ -691,11 +709,12 @@ class Window(QMainWindow):
         self.profiles.changed.connect(self.update_actions)
         self.trim_history(self.history_limit.value())
         self.populate_history()
-        self.history.setCurrentIndex(-1)
         self.refresh_providers()
         self.controls(False)
         if not no_profile and self.settings.contains("geometry"):
             self.restoreGeometry(self.settings.value("geometry"))
+        if not no_profile and self.settings.contains("dockState"):
+            self.restoreState(self.settings.value("dockState"))
 
     def show_about(self):
         dialog = AboutDialog(self)
@@ -733,6 +752,7 @@ class Window(QMainWindow):
 
     def activity_panel(self):
         self.activity_dock = QDockWidget("Activity", self)
+        self.activity_dock.setObjectName("activity")
         panel = QWidget()
         layout = QVBoxLayout(panel)
         self.waiting = []
@@ -776,6 +796,7 @@ class Window(QMainWindow):
 
     def downloads_panel(self):
         self.downloads_dock = QDockWidget("Downloads", self)
+        self.downloads_dock.setObjectName("downloads")
         panel = QWidget()
         layout = QVBoxLayout(panel)
         layout.addWidget(QLabel("Save Folder"))
@@ -853,14 +874,10 @@ class Window(QMainWindow):
     def populate_history(self):
         self.history_list.clear()
         if self.capability == "Search":
-            selected = self.history.currentData()
-            self.history.clear()
             for search in self.db.execute("""
                     SELECT searches.*, (SELECT count(*) FROM images WHERE search_id=searches.id) AS results
                     FROM searches ORDER BY id DESC"""):
-                self.add_search_choice(search, self.history.count())
                 self.add_search_row(search, search["results"], self.history_list.count())
-            self.history.setCurrentIndex(self.history.findData(selected))
         else:
             for scan in self.db.execute("""
                     SELECT id, query, created,
@@ -869,7 +886,7 @@ class Window(QMainWindow):
                     FROM scans WHERE capability=? ORDER BY id DESC""", (self.capability,)):
                 key = scan["id"]
                 title = scan["query"] or scan["source"]
-                self.add_history_row(title, scan["created"], scan["results"],
+                self.add_history_row(key, title, scan["created"], scan["results"],
                                      self.history_list.count(), lambda checked=False, k=key: self.load_scan(k),
                                      lambda checked=False, k=key: self.delete_scan(k))
 
@@ -946,6 +963,8 @@ class Window(QMainWindow):
 
     def history_panel(self):
         self.history_dock = QDockWidget("History", self)
+        self.history_dock.setObjectName("history")
+        self.restore_icon = QIcon(RestoreIcon())
         panel = QWidget()
         layout = QVBoxLayout(panel)
         self.history_limit = QSpinBox()
@@ -1041,12 +1060,9 @@ class Window(QMainWindow):
         self.db.execute("DELETE FROM searches WHERE id IN (SELECT value FROM json_each(?))", keys)
         self.db.commit()
 
-        if self.history.currentData() in ids:
-            self.history.setCurrentIndex(-1)
-        for i in reversed(range(self.history.count())):
-            if self.history.itemData(i) in ids:
-                self.history.removeItem(i)
-                if self.capability == "Search":
+        if self.capability == "Search":
+            for i in reversed(range(self.history_list.count())):
+                if self.history_list.item(i).data(Qt.UserRole + 1) in ids:
                     self.history_list.takeItem(i)
         if self.search in ids:
             self.search = None
@@ -1056,6 +1072,7 @@ class Window(QMainWindow):
     def image_providers(self):
         self.added_sites = {}
         self.providers_dock = QDockWidget("Providers", self)
+        self.providers_dock.setObjectName("providers")
         panel = QWidget()
         layout = QVBoxLayout(panel)
         self.feature_filter = QComboBox()
@@ -1322,7 +1339,6 @@ class Window(QMainWindow):
         self.index.setVisible(len(hosts) == 1 and self.enabled[hosts[0]][0] not in AUTOMATIC)
         self.search = None
         self.grid.clear()
-        self.history.setCurrentIndex(-1)
         self.refresh_session()
         self.update_actions()
 
@@ -1343,7 +1359,6 @@ class Window(QMainWindow):
             widget.setEnabled(not busy)
         self.provider.setEnabled(not self.discovery.active)
         self.clear.setEnabled(not self.discovery.active)
-        self.update_history_load()
         if not self.discovery.active:
             self.index.setEnabled(False)
         self.refresh_session()
@@ -1352,33 +1367,26 @@ class Window(QMainWindow):
     def clear_search(self):
         self.query.clear()
         self.search = None
-        self.history.setCurrentIndex(-1)
         self.grid.clear()
         self.only_links.setVisible(self.web_mode)
         self.update_actions()
         self.query.setFocus()
 
-    def add_search_choice(self, search, position):
-        text = f"{search['query']} — {search['created']}"
-        self.history.insertItem(position, text, search["id"])
-        self.history.setItemData(position, search["query"], Qt.UserRole + 1)
-
     def add_search(self, search, position=0):
-        self.add_search_choice(search, position)
         if self.capability == "Search":
             count = self.db.execute("SELECT count(*) FROM images WHERE search_id=?", (search["id"],)).fetchone()[0]
             self.add_search_row(search, count, position)
 
     def add_search_row(self, search, count, position):
         key = search["id"]
-        self.add_history_row(search["query"], search["created"],
-                             count, position, lambda: self.load_search(self.history.findData(key)),
-                             lambda: self.delete_searches({key}))
+        self.add_history_row(key, search["query"], search["created"], count, position,
+                             lambda: self.load_search(key), lambda: self.delete_searches({key}))
 
-    def add_history_row(self, title, created, count, position, on_load, on_delete):
+    def add_history_row(self, key, title, created, count, position, on_load, on_delete):
         text = f"{title} — {created}"
         item = QListWidgetItem()
         item.setData(Qt.UserRole, title)
+        item.setData(Qt.UserRole + 1, key)
         self.history_list.insertItem(position, item)
         item.setHidden(self.history_filter.text().casefold() not in title.casefold())
         widget = QWidget()
@@ -1400,9 +1408,9 @@ class Window(QMainWindow):
         age.setFixedWidth(self.age_width)
         layout.addWidget(age)
         load = button("", on_load)
-        load.setIcon(self.style().standardIcon(QStyle.SP_DialogOpenButton))
-        load.setAccessibleName("Load")
-        load.setToolTip(f"Load {self.capability} results")
+        load.setIcon(self.restore_icon)
+        load.setAccessibleName("Load history entry and results")
+        load.setToolTip(load.accessibleName())
         delete = button("", on_delete)
         delete.setIcon(self.style().standardIcon(QStyle.SP_TrashIcon))
         delete.setAccessibleName("Delete")
@@ -1413,16 +1421,13 @@ class Window(QMainWindow):
         item.setSizeHint(QSize(0, widget.sizeHint().height()))
         self.history_list.setItemWidget(item, widget)
 
-    def update_history_load(self):
-        self.load_history.setEnabled(not self.busy and self.history.currentIndex() >= 0)
-
-    def load_search(self, position):
+    def load_search(self, key):
+        search = self.db.execute("SELECT query, provider FROM searches WHERE id=?", (key,)).fetchone()
         self.tabs.setCurrentWidget(self.search_tab)
-        self.history.setCurrentIndex(position)
-        self.query.setText(self.history.itemData(position, Qt.UserRole + 1))
-        self.search = self.history.itemData(position)
+        self.query.setText(search["query"])
+        self.search = key
         self.grid.clear()
-        self.result_web = self.db.execute("SELECT provider FROM searches WHERE id=?", (self.search,)).fetchone()[0] == WEB
+        self.result_web = search["provider"] == WEB
         self.only_links.setVisible(self.result_web)
         for image in self.db.execute("SELECT * FROM images WHERE search_id=? ORDER BY id", (self.search,)):
             self.add_image(image)
@@ -1659,6 +1664,7 @@ class Window(QMainWindow):
     def closeEvent(self, event):
         if self.temporary_profile is None:
             self.settings.setValue("geometry", self.saveGeometry())
+            self.settings.setValue("dockState", self.saveState())
             self.settings.sync()
         self.waiting.clear()
         self.link_timer.stop()
@@ -2010,7 +2016,6 @@ class Job:
                 self.window.index.setEnabled(True)
             elif kind == "search":
                 self.window.add_search(self.window.db.execute("SELECT * FROM searches WHERE id=?", data).fetchone())
-                self.window.history.setCurrentIndex(-1)
                 self.window.search = data[0]
                 self.window.result_web = self.web
                 self.window.only_links.setVisible(self.window.result_web)
@@ -2029,7 +2034,6 @@ class Job:
             elif kind == "indexed":
                 if data[0] == 0 and not self.flags[CLEARED]:
                     self.window.search = None
-                    self.window.history.setCurrentIndex(-1)
                     self.window.grid.clear()
                     self.window.update_actions()
                 self.done = f"Indexed {data[0]} images"

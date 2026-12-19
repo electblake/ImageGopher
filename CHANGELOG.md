@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Made **History** the only place to restore a saved entry and its results. Replaced the folder icon with a clock and a counterclockwise arrow.
+- Removed the history dropdown and **Load** button from Search and moved the download controls beside the thumbnail controls.
+
+### Fixed
+
+- Restored panel sizes and positions when reopening ImageGopher.
+- Kept panels grouped as tabs across restarts, including the active tab in each group.
+
 ## [0.13.0] - 2026-12-19
 
 ### Added
