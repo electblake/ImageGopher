@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-19
+
 ### Fixed
 
 - Kept links sent from **Forums** during a scan in the input box for the next scan. They no longer replace results or enter the current scan’s history or automatic downloads.
