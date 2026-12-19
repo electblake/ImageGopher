@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-19
+
 ### Changed
 
 - Renamed **Go to Bottom** to **Follow** in **Activity**. Click it after scrolling up to resume following new log entries.
