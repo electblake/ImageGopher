@@ -171,6 +171,15 @@ logger = logging.getLogger("imagegopher")
 logger.setLevel(logging.INFO)
 
 
+class ActivityOutput(QPlainTextEdit):
+    def resizeEvent(self, event):
+        scrollbar = self.verticalScrollBar()
+        following = scrollbar.value() == scrollbar.maximum()
+        super().resizeEvent(event)
+        if following:
+            scrollbar.setValue(scrollbar.maximum())
+
+
 class ActivityHandler(logging.Handler):
     def __init__(self, message):
         super().__init__()
@@ -784,26 +793,23 @@ class Window(QMainWindow):
         self.link_timer = QTimer(self)
         self.link_timer.setInterval(250)
         self.link_timer.timeout.connect(self.refresh_link_progress)
-        self.output = QPlainTextEdit(readOnly=True)
+        self.output = ActivityOutput(readOnly=True)
         self.output.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
         self.output.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.activity_message.connect(self.output.appendPlainText)
         self.activity_handler = ActivityHandler(self.activity_message)
         logger.addHandler(self.activity_handler)
         scrollbar = self.output.verticalScrollBar()
-        scroll_bottom = button("Go to Bottom", lambda: scrollbar.setValue(scrollbar.maximum()))
+        follow = button("Follow", lambda: scrollbar.setValue(scrollbar.maximum()))
 
-        def update_scroll_button():
-            scroll_bottom.setEnabled(scrollbar.value() < scrollbar.maximum())
+        def update_follow_button():
+            follow.setEnabled(scrollbar.value() < scrollbar.maximum())
 
-        scrollbar.valueChanged.connect(update_scroll_button)
-        scrollbar.rangeChanged.connect(update_scroll_button)
-        update_scroll_button()
+        scrollbar.valueChanged.connect(update_follow_button)
+        scrollbar.rangeChanged.connect(update_follow_button)
+        update_follow_button()
         copy_all = button("Copy output", lambda: QApplication.clipboard().setText(self.output.toPlainText()))
-        copy_selection = button("Copy selection", self.output.copy)
-        copy_selection.setEnabled(False)
-        self.output.copyAvailable.connect(copy_selection.setEnabled)
-        toolbar = row(scroll_bottom, copy_all, copy_selection, button("Clear", self.output.clear))
+        toolbar = row(follow, copy_all, button("Clear", self.output.clear))
         toolbar.insertStretch(0)
         layout.addLayout(toolbar)
         layout.addWidget(self.output, 1)

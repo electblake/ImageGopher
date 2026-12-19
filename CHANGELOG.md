@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Renamed **Go to Bottom** to **Follow** in **Activity**. Click it after scrolling up to resume following new log entries.
+
+### Removed
+
+- Removed the **Copy selection** button from **Activity**. Ctrl+C still copies selected text.
+
+### Fixed
+
+- Kept **Activity** at the latest entry when the panel shrank or a long line added a horizontal scrollbar.
+
 ## [0.11.0] - 2026-12-19
 
 ### Added

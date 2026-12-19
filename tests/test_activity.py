@@ -30,32 +30,57 @@ class ActivityTests(unittest.TestCase):
         self.process.readLine.return_value = json.dumps(values).encode()
         self.window.events(self.process)
 
-    def test_scroll_to_bottom_resumes_following_activity(self):
+    def test_follow_resumes_live_activity_after_scrolling_up(self):
         w = self.window
         w.show()
         self.app.processEvents()
         buttons = w.activity_dock.findChildren(QPushButton)
-        go_to_bottom = next(b for b in buttons if b.text() == "Go to Bottom")
-        self.assertFalse(go_to_bottom.isEnabled())
+        self.assertEqual([b.text() for b in buttons], ["Follow", "Copy output", "Clear"])
+        follow = next(b for b in buttons if b.text() == "Follow")
+        self.assertFalse(follow.isEnabled())
         w.activity_message.emit("\n".join(map(str, range(500))))
         scrollbar = w.output.verticalScrollBar()
+        self.assertEqual(scrollbar.value(), scrollbar.maximum())
+        self.assertFalse(follow.isEnabled())
         scrollbar.setValue(0)
-        self.assertTrue(go_to_bottom.isEnabled())
+        self.assertTrue(follow.isEnabled())
         w.activity_message.emit("Still working")
-        self.assertLess(scrollbar.value(), scrollbar.maximum())
+        self.assertEqual(scrollbar.value(), 0)
+        self.assertTrue(follow.isEnabled())
 
-        go_to_bottom.click()
-        self.assertFalse(go_to_bottom.isEnabled())
+        follow.click()
+        self.assertFalse(follow.isEnabled())
         bottom = scrollbar.maximum()
         self.assertEqual(scrollbar.value(), bottom)
         w.activity_message.emit("Next update")
         self.assertGreater(scrollbar.maximum(), bottom)
         self.assertEqual(scrollbar.value(), scrollbar.maximum())
-        self.assertFalse(go_to_bottom.isEnabled())
+        self.assertFalse(follow.isEnabled())
         scrollbar.setValue(0)
-        self.assertTrue(go_to_bottom.isEnabled())
+        self.assertTrue(follow.isEnabled())
+        scrollbar.setValue(scrollbar.maximum())
+        self.assertFalse(follow.isEnabled())
+        scrollbar.setValue(0)
         w.output.clear()
-        self.assertFalse(go_to_bottom.isEnabled())
+        self.assertFalse(follow.isEnabled())
+
+    def test_activity_preserves_follow_state_when_viewport_shrinks(self):
+        w = self.window
+        w.show()
+        self.app.processEvents()
+        w.activity_message.emit("\n".join(map(str, range(500))))
+        scrollbar = w.output.verticalScrollBar()
+        w.activity_message.emit("x" * 1000)
+        self.app.processEvents()
+        self.assertTrue(w.output.horizontalScrollBar().isVisible())
+        self.assertEqual(scrollbar.value(), scrollbar.maximum())
+        w.activity_message.emit("Next update")
+        self.assertEqual(scrollbar.value(), scrollbar.maximum())
+
+        scrollbar.setValue(10)
+        w.output.setFixedHeight(w.output.height() - 20)
+        self.app.processEvents()
+        self.assertEqual(scrollbar.value(), 10)
 
     def test_activity_follows_logs_and_search_without_known_total(self):
         w = self.window
