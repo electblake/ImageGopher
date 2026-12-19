@@ -15,6 +15,16 @@ def input_urls(field):
     return list(dict.fromkeys(line.strip() for line in field.toPlainText().splitlines() if line.strip()))
 
 
+def selection_buttons(layout, select_all, select_none, invert):
+    buttons = []
+    for label, action in (("Select All", select_all), ("Select None", select_none), ("Invert Selection", invert)):
+        button = QPushButton(label)
+        button.clicked.connect(action)
+        layout.addWidget(button)
+        buttons.append(button)
+    return buttons
+
+
 class HostBar(QWidget):
     changed = Signal()
 
@@ -26,15 +36,9 @@ class HostBar(QWidget):
         header.addWidget(QLabel(title))
         self.selection_count = QLabel()
         header.addWidget(self.selection_count)
-        self.select_all = QPushButton("Select All")
-        self.deselect_all = QPushButton("Deselect All")
-        self.invert_selection = QPushButton("Invert Selection")
-        self.select_all.clicked.connect(lambda: self.set_all_checked(True))
-        self.deselect_all.clicked.connect(lambda: self.set_all_checked(False))
-        self.invert_selection.clicked.connect(lambda: self.set_all_checked(None))
-        header.addWidget(self.select_all)
-        header.addWidget(self.deselect_all)
-        header.addWidget(self.invert_selection)
+        self.select_all, self.select_none, self.invert_selection = selection_buttons(
+            header, lambda: self.set_all_checked(True), lambda: self.set_all_checked(False),
+            lambda: self.set_all_checked(None))
         header.addStretch()
         layout.addLayout(header)
         self.area = QScrollArea()
@@ -114,24 +118,18 @@ class ResultTable(QTableWidget):
         self.setWordWrap(False)
         self.cellClicked.connect(self.open_result)
         self.itemChanged.connect(self.checks_changed)
-        self.select_all = QPushButton("Select All")
-        self.deselect_all = QPushButton("Deselect All")
-        self.invert_selection = QPushButton("Invert Selection")
-        self.select_all.clicked.connect(lambda: self.set_visible_checks(Qt.Checked))
-        self.deselect_all.clicked.connect(lambda: self.set_visible_checks(Qt.Unchecked))
-        self.invert_selection.clicked.connect(lambda: self.set_visible_checks(None))
 
     def add_to(self, layout):
-        layout.addWidget(self, 1)
         controls = QHBoxLayout()
         controls.addWidget(QLabel("Visible results"))
         self.selection_count = QLabel()
         controls.addWidget(self.selection_count)
-        controls.addWidget(self.select_all)
-        controls.addWidget(self.deselect_all)
-        controls.addWidget(self.invert_selection)
+        self.select_all, self.select_none, self.invert_selection = selection_buttons(
+            controls, lambda: self.set_visible_checks(Qt.Checked), lambda: self.set_visible_checks(Qt.Unchecked),
+            lambda: self.set_visible_checks(None))
         controls.addStretch()
         layout.addLayout(controls)
+        layout.addWidget(self, 1)
 
     def visible_items(self):
         return (self.item(row, 0) for row in range(self.rowCount()) if not self.isRowHidden(row))
@@ -376,7 +374,7 @@ class LinksTab(QWidget):
         self.host_bar.setEnabled(not busy)
         self.results.setEnabled(not busy)
         self.results.select_all.setEnabled(not busy)
-        self.results.deselect_all.setEnabled(not busy)
+        self.results.select_none.setEnabled(not busy)
         self.results.invert_selection.setEnabled(not busy)
         self.scan.setEnabled(bool(self.inputs) and not busy)
         self.check.setEnabled(bool(self.urls) and not busy)

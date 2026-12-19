@@ -121,7 +121,7 @@ class ActivityTests(unittest.TestCase):
                          ["0 days ago", "failing", "Never"])
         self.assertIn("Not searched: www.bing.com", w.output.toPlainText())
         self.assertEqual(w.grid.count(), 1)
-        self.assertTrue(w.select.isEnabled())
+        self.assertTrue(w.select_all.isEnabled())
         self.assertIn("1 indexed", w.status.text())
         w.start_visit()
         self.event("provider", hosts[1])

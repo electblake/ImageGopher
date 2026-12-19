@@ -19,7 +19,7 @@ from PySide6.QtCore import (
     QPoint, QProcess, QRegularExpression, QSettings, QSignalBlocker, QSize, QStringListModel, Qt, QTimer, QUrl, Signal,
 )
 from PySide6.QtGui import QRegularExpressionValidator
-from PySide6.QtGui import QColor, QPainter, QPen, QAction, QActionGroup, QDesktopServices, QFontDatabase, QIcon, QPixmap
+from PySide6.QtGui import QColor, QPainter, QAction, QActionGroup, QDesktopServices, QFontDatabase, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QSizePolicy, QStyle, QStyledItemDelegate,
     QMainWindow, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QInputDialog, QGroupBox,
@@ -34,13 +34,14 @@ from superqt import QRangeSlider
 from .about import AboutDialog
 from .backend.yt_dlp import video_providers
 from .library import ROOT, library
-from .links import ForumsTab, LinksTab
+from .links import ForumsTab, LinksTab, selection_buttons
 from .outputs import LinkQueue, NameOptions, link_directories
 from .progress import QueueRow
 from .provider import (AUTOMATIC, DIRECT_MP4, ENABLED, FAMOUSBOARD, FORUM_ONLY, IMAGEFAP, KAGI,
                        SCROLLLER, SITES, UNQUOTED, WEB)
 from .provider.registry import LINK_SCANNERS, PROVIDERS, link_site
 from .tasks import CLEARED, PAUSED
+from .thumbnails import SAVED_ROLE, ThumbnailGrid
 from .updates import UpdateDialog
 
 PROVIDER_FIELDS = {
@@ -190,30 +191,6 @@ class ActivityHandler(logging.Handler):
 
     def emit(self, record):
         self.message.emit(self.format(record))
-
-
-class ThumbnailDelegate(QStyledItemDelegate):
-    def paint(self, painter, option, index):
-        super().paint(painter, option, index)
-        if option.state & QStyle.State_Selected:
-            painter.save()
-            painter.setRenderHint(QPainter.Antialiasing)
-            blue = QColor("#0054b4")
-            border = option.rect.adjusted(2, 2, -2, -2)
-            painter.setBrush(Qt.NoBrush)
-            painter.setPen(QPen(Qt.white, 4))
-            painter.drawRoundedRect(border, 5, 5)
-            painter.setPen(QPen(blue, 2))
-            painter.drawRoundedRect(border, 5, 5)
-
-            painter.translate(border.topRight())
-            painter.setBrush(blue)
-            painter.setPen(QPen(Qt.white, 2))
-            painter.drawEllipse(-25, 3, 22, 22)
-            painter.setPen(QPen(Qt.white, 3, Qt.SolidLine, Qt.RoundCap))
-            painter.drawLine(-20, 14, -16, 18)
-            painter.drawLine(-16, 18, -8, 10)
-            painter.restore()
 
 
 class MemorySettings:
@@ -635,9 +612,8 @@ class Window(QMainWindow):
         self.load_history = button("Load", lambda: self.load_search(self.history.currentIndex()))
         self.history.currentIndexChanged.connect(self.update_history_load)
         self.heading = QLabel()
-        self.select = button("Select all", self.select_all)
         self.download = button("Download", self.start_download)
-        history = row(self.history, self.load_history, self.heading, self.select, self.download)
+        history = row(self.history, self.load_history, self.heading, self.download)
         self.only_links = QCheckBox("Only links")
         self.only_links.toggled.connect(self.filter_images)
         history.insertWidget(3, self.only_links)
@@ -648,15 +624,18 @@ class Window(QMainWindow):
         for dimension in (self.width_filter, self.height_filter):
             body.addWidget(dimension)
             dimension.changed.connect(self.filter_images)
-        self.grid = QListWidget()
-        self.grid.setItemDelegate(ThumbnailDelegate(self.grid))
-        self.grid.setViewMode(QListWidget.IconMode)
-        self.grid.setResizeMode(QListWidget.Adjust)
-        self.grid.setMovement(QListWidget.Static)
-        self.grid.setSelectionMode(QListWidget.MultiSelection)
-        self.grid.setIconSize(QSize(166, 122))
-        self.grid.setGridSize(QSize(194, 176))
-        self.grid.setUniformItemSizes(True)
+        self.grid = ThumbnailGrid()
+        self.layout_mode = QComboBox()
+        self.layout_mode.setAccessibleName("Thumbnail layout")
+        self.layout_mode.addItems(["Grid", "Masonry"])
+        self.layout_mode.currentTextChanged.connect(self.grid.set_layout)
+        self.select_mode = QCheckBox("Selection Mode")
+        self.select_mode.toggled.connect(self.grid.set_select_mode)
+        controls = row(self.layout_mode, self.select_mode)
+        self.select_all, self.select_none, self.invert_selection = selection_buttons(
+            controls, self.grid.selectAll, self.grid.clearSelection, self.grid.invert_selection)
+        controls.addStretch()
+        body.addLayout(controls)
         self.grid.itemSelectionChanged.connect(self.update_actions)
         self.grid.itemDoubleClicked.connect(self.open_source)
         body.addWidget(self.grid, 1)
@@ -1459,6 +1438,7 @@ class Window(QMainWindow):
         item.setData(Qt.UserRole + 2, (image["width"], image["height"]))
         item.setToolTip(f"{image['title']}\n{image['url']}")
         item.setData(Qt.UserRole + 3, self.result_web and image["linked"])
+        item.setData(SAVED_ROLE, False)
         self.grid.addItem(item)
         self.filter_image(item)
         if image["saved"]:
@@ -1480,19 +1460,18 @@ class Window(QMainWindow):
         self.update_actions()
 
     def mark_saved(self, item, path):
-        item.setText("✓  " + item.text())
+        item.setData(SAVED_ROLE, True)
         item.setToolTip(item.toolTip() + "\n" + path)
-        item.setSelected(False)
         item.setFlags(item.flags() & ~Qt.ItemIsSelectable)
+        item.setSelected(False)
 
     def update_actions(self):
         count = self.grid.count()
         selected = len(self.grid.selectedItems())
-        available = sum(not item.isHidden() and bool(item.flags() & Qt.ItemIsSelectable)
-                        for item in map(self.grid.item, range(count)))
-        self.select.setEnabled(bool(available))
-        self.all_selected = selected == available and available > 0
-        self.select.setText("Clear selection" if self.all_selected else "Select all")
+        available = any(self.grid.eligible(row) for row in range(count))
+        self.select_all.setEnabled(available)
+        self.select_none.setEnabled(bool(selected))
+        self.invert_selection.setEnabled(available)
         folder = self.path.text()
         self.links.controls(self.discovery.active and self.discovery.action in ("scan_links", "check_links"),
                             bool(folder))
@@ -1501,12 +1480,6 @@ class Window(QMainWindow):
         self.download.setText(f"Download ({selected})" if selected else "Download")
         self.heading.setText(str(count))
         self.folder.setEnabled(bool(folder) and Path(folder).is_dir())
-
-    def select_all(self):
-        if self.all_selected:
-            self.grid.clearSelection()
-        else:
-            self.grid.selectAll()
 
     def open_source(self, item):
         QDesktopServices.openUrl(QUrl(item.data(Qt.UserRole + 1)))
@@ -1678,7 +1651,8 @@ class Window(QMainWindow):
         self.discovery.process.write(b"index\n")
 
     def start_download(self):
-        ids = [item.data(Qt.UserRole) for item in self.grid.selectedItems()]
+        ids = [item.data(Qt.UserRole) for item in self.grid.selectedItems()
+               if self.grid.eligible(self.grid.row(item))]
         self.start(action="download", search=self.search, ids=ids,
                    folder=self.path.text(), folder_format=self.folder_format.text())
 

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added a responsive **Grid** and an optional **Masonry** layout to Search. Switching layouts keeps the same results and selection.
+- Added **Selection Mode** for toggling thumbnails with a click. With it off, click to replace the selection, Ctrl-click to toggle an item or Shift-click to select a range.
+
+### Changed
+
+- Standardized **Select All**, **Select None** and **Invert Selection** above the thumbnails, hosts and results in Search, Links and Forums.
+- Highlighted selected thumbnails with a frame. A download arrow marks available images, and a checkmark marks completed downloads.
+
 ## [0.12.0] - 2026-12-19
 
 ### Added

@@ -213,6 +213,41 @@ class ForumTests(unittest.TestCase):
         tab.results.invert_selection.click()
         self.assertEqual(tab.selected(), ["https://example.org/1"])
 
+    def test_shared_bulk_actions_are_scoped_to_hosts_and_visible_results(self):
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        urls = ["https://example.org/1", "https://example.net/2"]
+        for tab in (window.links, window.forums):
+            for group in (tab.host_bar, tab.results):
+                controls = (group.select_all, group.select_none, group.invert_selection)
+                self.assertEqual([b.text() for b in controls], ["Select All", "Select None", "Invert Selection"])
+                for button in controls:
+                    button.click()
+                    self.assertEqual(group.selection_count.text(), "(0/0)")
+            if tab is window.links:
+                tab.show_scanned(urls)
+            else:
+                tab.show_results([(url, "Photo") for url in urls])
+            for group in (tab.host_bar, tab.results):
+                group.select_none.click()
+                self.assertEqual(tab.selected(), [])
+                group.invert_selection.click()
+                self.assertEqual(tab.selected(), urls)
+                group.invert_selection.click()
+                self.assertEqual(tab.selected(), [])
+                group.select_all.click()
+                self.assertEqual(tab.selected(), urls)
+                if group is tab.host_bar:
+                    group.boxes["example.org"].click()
+                else:
+                    group.item(0, 0).setCheckState(Qt.Unchecked)
+                self.assertEqual(tab.selected(), urls[1:])
+                group.invert_selection.click()
+                self.assertEqual(tab.selected(), urls[:1])
+                self.assertEqual(group.selection_count.text(), "(1/2)")
+                group.select_all.click()
+        self.assertEqual(window.links.selected(), urls)
+
     def test_bulk_result_selection_preserves_filtered_forum_rows(self):
         path = Path(self.enterContext(TemporaryDirectory())) / "settings.ini"
         tab = ForumsTab(QSettings(str(path), QSettings.IniFormat))
@@ -221,12 +256,12 @@ class ForumTests(unittest.TestCase):
         tab.show_results([("https://example.org/1", "Sandra"), ("https://example.com/2", "Sam"),
                           ("https://example.net/3", "Sandra"), ("https://example.org/4", "Sandra fake")])
         tab.host_filters["example.net"].click()
-        tab.results.deselect_all.click()
+        tab.results.select_none.click()
         self.assertFalse(tab.send.isEnabled())
         self.assertEqual(tab.summary.text(), "0 checked - 1 of 4 results")
         tab.filter_titles.click()
         self.assertEqual(tab.selected(), ["https://example.com/2"])
-        tab.results.deselect_all.click()
+        tab.results.select_none.click()
         tab.filter_titles.click()
         tab.results.select_all.click()
         self.assertTrue(tab.send.isEnabled())
@@ -256,7 +291,7 @@ class ForumTests(unittest.TestCase):
         tab.send_requested.connect(sent.extend)
         tab.send.click()
         self.assertEqual(sent, ["https://example.com/2", "https://example.net/4"])
-        tab.host_bar.deselect_all.click()
+        tab.host_bar.select_none.click()
         self.assertFalse(tab.send.isEnabled())
         self.assertEqual(tab.summary.text(), "0 checked - 0 of 5 results")
         self.assertEqual(tab.results.selection_count.text(), "(0/0)")
