@@ -14,6 +14,7 @@ from queue import SimpleQueue
 from time import monotonic, sleep
 from urllib.parse import urlsplit
 
+from . import tasks
 from .backend import browser
 from .library import library
 from .outputs import NameOptions, download_directory
@@ -24,6 +25,8 @@ from .provider.startpage import cooldown_seconds
 
 
 def emit(*values, stream=sys.stdout):
+    if values[0] not in ("session", "profile_released"):
+        tasks.wait_running()
     # gallery-dl redirects its own text output while its callbacks still send JSON.
     print(json.dumps(values), file=stream, flush=True)
 
@@ -37,7 +40,7 @@ class DownloadLogHandler(logging.Handler):
 
 def index(db, provider, site, limit, results, seen, collection, search):
     before = len(seen)
-    for metadata, thumbnail in results:
+    for metadata, thumbnail in tasks.queued(results):
         if thumbnail is None:
             continue
         if provider == WEB:
@@ -66,13 +69,15 @@ def index(db, provider, site, limit, results, seen, collection, search):
     return search
 
 
-def visit(profile, db, jobs, query, limit, providers, total_limit):
+def visit(profile, db, jobs, query, limit, providers, total_limit, share_session=False):
     multiple = len(jobs) > 1
     automatic = multiple or jobs[0][0] in AUTOMATIC
     needs_window = any(PROVIDERS[name].visible or name == WEB or
                        providers[urlsplit(SITES[name]).hostname].get("chrome_verification")
                        for name, _ in jobs)
     with browser.search_page(profile, automatic, needs_window) as page:
+        if share_session:
+            emit("session", page.context.storage_state())
         browser.PageSession(page, emit, interactive=needs_window, minimize=automatic)
 
         def document_response(response):
@@ -90,7 +95,7 @@ def visit(profile, db, jobs, query, limit, providers, total_limit):
         page.on("response", document_response)
         seen = set()
         search = None
-        for provider, term in jobs:
+        for provider, term in tasks.queued(jobs):
             site, url = target(provider, term, providers)
             settings = providers[site]
             adapter = PROVIDERS[provider]
@@ -167,6 +172,11 @@ def run_downloads(db, jobs, state, threads, threads_per_host):
     started = 0
     with ThreadPoolExecutor(max_workers=threads) as pool, ExitStack() as shutdown:
         while pending or active:
+            if pending and not tasks.take():
+                pending.clear()
+                emit("queue_size", started)
+                if not active:
+                    break
             wake = None
             if len(active) < threads:
                 job, wake = next_download(pending, hosts, threads_per_host, busy, deadlines)
@@ -188,9 +198,13 @@ def run_downloads(db, jobs, state, threads, threads_per_host):
             timeout = None if wake is None else max(0, wake - monotonic())
             if not active:
                 emit("log", f"Waiting {timeout:.1f} s for the next download interval")
-                sleep(timeout)
+                while timeout > 0 and not tasks.flags[tasks.CLEARED]:
+                    sleep(min(timeout, 0.1))
+                    timeout = wake - monotonic()
                 continue
             # Wait on the thread lifetimes too, so a failed request surfaces immediately.
+            if pending and (timeout is None or timeout > 0.2):
+                timeout = 0.2
             done, _ = wait(workers.union(active), timeout=timeout, return_when=FIRST_COMPLETED)
             for future in done:
                 event, cooldown = future.result()
@@ -214,11 +228,13 @@ def run_downloads(db, jobs, state, threads, threads_per_host):
 
 
 def download(profile, db, search, ids, folder, folder_format, providers, threads, threads_per_host,
-             resolve_conflicts, names=NameOptions()):
+             resolve_conflicts, names=NameOptions(), state=None):
     base = Path(folder).resolve()
     today = date.today().isoformat()
     directories = set()
-    state = browser.storage_state(profile)
+    if state is None:
+        state = browser.storage_state(profile)
+        emit("profile_released")
     agent = f"ImageGopher/{version('imagegopher')} (desktop image downloader)"
     jobs = []
     for key in ids:
@@ -307,6 +323,7 @@ def scan_links(profile, links, providers):
 
     def collect(links):
         for url in links:
+            tasks.wait_running()
             resolve(url)
             progress()
         publish()
@@ -317,7 +334,7 @@ def scan_links(profile, links, providers):
     scanned = set()
     with ExitStack() as stack:
         page = None
-        for index, url in enumerate(links):
+        for index, url in enumerate(tasks.queued(links)):
             pages = 0
             progress()
             for name, scanner in scanners:
@@ -346,7 +363,7 @@ def scan_links(profile, links, providers):
             else:
                 settings = providers[name]
                 browser.prepare_page(page, settings)
-                for address, discovered in scanner.pages(page, target_url, log, settings["index_interval"]):
+                for address, discovered in tasks.queued(scanner.pages(page, target_url, log, settings["index_interval"])):
                     collect(discovered)
                     pages += 1
                     progress(force=True)
@@ -356,17 +373,19 @@ def scan_links(profile, links, providers):
     return supported
 
 
-def search_forums(profile, providers, query):
+def search_forums(profile, providers, query, share_session=False):
     needs_window = any(PROVIDERS[name].visible or settings.get("chrome_verification")
                        for name, settings in providers.items())
     seen = set()
     with browser.search_page(profile, automatic=True, needs_window=needs_window) as page:
+        if share_session:
+            emit("session", page.context.storage_state())
         browser.PageSession(page, emit, interactive=needs_window)
-        for name, settings in providers.items():
+        for name, settings in tasks.queued(providers.items()):
             emit("log", f"Searching {name}")
             provider = PROVIDERS[name]
             browser.prepare_page(page, settings)
-            for number, entries in enumerate(provider.forum_pages(page, query, settings, emit), 1):
+            for number, entries in enumerate(tasks.queued(provider.forum_pages(page, query, settings, emit)), 1):
                 batch = {url: title for url, title in entries if url not in seen}
                 seen.update(batch)
                 emit("forums", list(batch.items()))
@@ -375,6 +394,7 @@ def search_forums(profile, providers, query):
 
 def main():
     job = json.loads(input())
+    tasks.attach(job.pop("control"))
     root = Path(job.pop("root"))
     action = job.pop("action")
     if action in ("download", "download_links"):
@@ -385,9 +405,17 @@ def main():
             scan_links(Path(job["profile"]), links, job["providers"])
             emit("scanned")
         else:
-            from .backend.gallery_dl import check_links
+            from .backend.gallery_dl import supports_url
 
-            emit("checked", check_links(links))
+            checked = []
+            supported = {}
+            for i, url in enumerate(tasks.queued(links), 1):
+                if url not in supported:
+                    supported[url] = supports_url(url)
+                if supported[url]:
+                    checked.append(url)
+                emit("check_progress", i)
+            emit("checked", checked)
         return
     if action == "download_links":
         from .backend.gallery_dl import download_batch
@@ -398,6 +426,8 @@ def main():
         raise SystemExit(download_batch(links, job["directories"], root / "download-locks", emit,
                                         resolve_conflicts, job["names"], job["providers"]))
     profile = Path(job.pop("profile"))
+    if action in ("visit", "search_forums"):
+        job["share_session"] = True
     if action == "search_forums":
         search_forums(profile, **job)
         return
