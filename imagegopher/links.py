@@ -361,10 +361,19 @@ class LinksTab(QWidget):
         self.host_bar.clear()
         self.results.setRowCount(0)
         self.inputs = input_urls(self.input)
-        self.urls = self.inputs
+        self.urls = self.inputs.copy()
         count = len(self.urls)
         self.summary.setText("1 link" if count == 1 else f"{count} links" if count else "")
         self.controls(self.busy, self.has_folder)
+
+    def append_inputs(self, urls):
+        if self.busy:
+            # Keep incoming forum URLs in the editor without resetting live results.
+            with QSignalBlocker(self.input):
+                self.input.appendPlainText("\n".join(urls))
+            self.inputs = input_urls(self.input)
+        else:
+            self.input.appendPlainText("\n".join(urls))
 
     def controls(self, busy, has_folder):
         self.busy = busy

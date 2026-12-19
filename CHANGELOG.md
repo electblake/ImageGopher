@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Kept links sent from **Forums** during a scan in the input box for the next scan. They no longer replace results or enter the current scan’s history or automatic downloads.
+- Preserved the current search and selected thumbnails when **Links** automatically enabled a provider.
+- Kept the original **Forums** query and all its results when editing another tab during a search.
+- Prevented overlapping selections from downloading the same image twice. The **Download** count excludes images already running or queued.
+- Kept the automatic download choice, destination, naming and thread settings from the time a scan was queued.
+
 ## [0.14.0] - 2026-12-19
 
 ### Changed

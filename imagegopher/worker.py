@@ -174,7 +174,7 @@ def run_downloads(db, jobs, state, threads, threads_per_host):
         while pending or active:
             if pending and not tasks.take():
                 pending.clear()
-                emit("queue_size", started)
+                emit("queue_size", started, [job.key for job, _ in active.values()])
                 if not active:
                     break
             wake = None

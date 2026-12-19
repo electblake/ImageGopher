@@ -84,6 +84,8 @@ class JobTests(unittest.TestCase):
         self.assertEqual(w.jobs.bar.maximum(), 2)
         self.assertTrue(all(slot.active for slot in w.slots))
         w.transfer.row.clear.click()
+        self.wait_until(lambda: w.transfer.pending == {1})
+        self.assertEqual(w.available_downloads(1, [1, 2]), [2])
         release.set()
         self.wait_until(lambda: not w.transfer.active)
         self.assertNotIn("/second.gif", requests)

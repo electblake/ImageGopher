@@ -28,6 +28,9 @@ class PartialScanTests(unittest.TestCase):
         self.window.path.setText(str(self.window.root))
         self.thread = SITES[FAMOUSBOARD] + "threads/41-Example"
         self.tab.input.setPlainText(self.thread)
+
+    def begin_scan(self, automatic):
+        self.tab.auto_download.setChecked(automatic)
         with patch.object(self.window.discovery, "start_worker") as start:
             self.tab.scan.click()
         self.providers = start.call_args.args[1]["providers"]
@@ -40,6 +43,7 @@ class PartialScanTests(unittest.TestCase):
         self.window.discovery.events(process)
 
     def test_later_timeout_keeps_checked_pages_in_links_and_history(self):
+        self.begin_scan(automatic=False)
         expected = ["https://example.org/1.jpg", "https://example.org/2.jpg"]
         requested = []
         db = sqlite3.connect(self.window.root / "library.db")
@@ -87,6 +91,7 @@ class PartialScanTests(unittest.TestCase):
         self.assertEqual(self.tab.inputs, [self.thread])
 
     def test_progress_counts_inputs_separately_from_discovered_links(self):
+        self.begin_scan(automatic=False)
         w = self.window
         self.assertEqual((w.discovery.progress.value(), w.discovery.progress.maximum()), (0, 1))
         self.deliver("scan_progress", 3, 10, 12, 7100, 6752)
@@ -98,6 +103,7 @@ class PartialScanTests(unittest.TestCase):
         self.assertEqual(w.discovery.progress.value(), 4)
 
     def test_success_completes_one_history_entry(self):
+        self.begin_scan(automatic=False)
         urls = ["https://example.org/1.jpg", "https://example.org/2.jpg"]
         for url in urls:
             self.deliver("scan_links_batch", [url])
@@ -112,7 +118,7 @@ class PartialScanTests(unittest.TestCase):
         self.assertEqual(self.tab.selected(), urls)
 
     def test_auto_download_queues_retained_links_after_scan_failure(self):
-        self.tab.auto_download.setChecked(True)
+        self.begin_scan(automatic=True)
         url = "https://example.org/image.jpg"
         self.deliver("scan_links_batch", [url])
         with patch.object(self.window, "start") as start:
@@ -121,7 +127,7 @@ class PartialScanTests(unittest.TestCase):
         self.assertEqual(self.window.db.execute("SELECT operation FROM scans").fetchone()[0], "Partial")
 
     def test_stopping_scan_does_not_start_downloads(self):
-        self.tab.auto_download.setChecked(True)
+        self.begin_scan(automatic=True)
         self.deliver("scan_links_batch", ["https://example.org/image.jpg"])
         self.window.discovery.stopping = True
         with patch.object(self.window, "start") as start:
@@ -130,8 +136,8 @@ class PartialScanTests(unittest.TestCase):
         self.assertTrue(self.tab.download.isEnabled())
 
     def test_many_unlisted_hosts_and_one_disabled_provider_do_not_block_batch(self):
+        self.begin_scan(automatic=True)
         self.window.add_site("www.flickr.com")
-        self.tab.auto_download.setChecked(True)
         hosts = [f"img{i}.example.org" for i in range(196)]
         urls = [f"https://{hosts[i % len(hosts)]}/{i}" for i in range(2492)]
         self.deliver("scan_links_batch", urls + ["https://www.flickr.com/photos/example/12345/"])
