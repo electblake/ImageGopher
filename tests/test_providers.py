@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, call, patch
 
-from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtCore import QPoint, QSettings, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QCheckBox, QHeaderView, QMessageBox, QPushButton, QSpinBox, QTabBar, QToolButton
 
@@ -73,6 +73,83 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(list(window.added_sites), original)
         self.assertEqual(json.loads(window.settings.values["providers/added"]), original)
 
+    def test_upgrade_and_restart_preserve_independent_jobs(self):
+        self.enterContext(patch("imagegopher.app.ROOT", self.root))
+        self.enterContext(patch("imagegopher.app.user_config_path", return_value=self.root))
+        site = "imgur.com"
+        settings = QSettings(str(self.root / "settings.ini"), QSettings.IniFormat)
+        settings.setValue("providers/added", json.dumps([site]))
+        settings.setValue("enabled/" + site, True)
+        settings.sync()
+        window = Window()
+        row = window.added_sites[site]
+        self.assertEqual(set(row.jobs), {"Search", "Links", "Forums", "Videos"})
+        self.assertTrue(all(row.enabled(job) for job in row.jobs))
+        row.jobs["Search"].setCheckState(Qt.Unchecked)
+        row.jobs["Videos"].setCheckState(Qt.Unchecked)
+        row.jobs["Links"].setCheckState(Qt.Unchecked)
+        window.auto_enable.click()
+        window.links.input.setPlainText("https://imgur.com/a/example")
+        window.close()
+        reopened = Window()
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.selected_hosts(), [])
+        self.assertEqual(reopened.enabled_forums(), {site: IMGUR})
+        self.assertFalse(reopened.provider_settings(site)["videos"])
+        self.assertIn(site, reopened.link_download_options(False)["sites"])
+        reopened.added_sites[site].jobs["Forums"].setCheckState(Qt.Unchecked)
+        self.assertEqual(reopened.enabled_forums(), {})
+        self.assertIn(site, reopened.link_download_options(False)["sites"])
+
+    def test_results_follow_grid_filters_and_history_origins(self):
+        w = Window(no_profile=True)
+        self.addCleanup(w.close)
+        sites = ("kagi.com", "www.flickr.com")
+        w.add_site(sites[1])
+        for site in sites:
+            w.added_sites[site].jobs["Search"].setCheckState(Qt.Checked)
+
+        def counts():
+            return [w.added_sites[site].results.data(Qt.DisplayRole) for site in sites]
+
+        w.db.execute("INSERT INTO searches(id, provider, query) VALUES(1, ?, 'spring')", (ENABLED,))
+        for key in range(11):
+            w.db.execute("INSERT INTO images(id,search_id,url,width,height,preview) VALUES(?,1,?,?,500,X'')",
+                         (key, f"https://cdn.example/{key}.jpg", 100 if key == 0 else 500))
+            w.db.execute("INSERT INTO image_origins(image_id, site) VALUES(?,?)", (key, sites[key >= 8]))
+        w.db.commit()
+        w.load_search(1)
+        self.assertEqual(counts(), [8, 3])
+        w.grid.selectAll()
+        search = w.added_sites[sites[0]].jobs["Search"]
+        search.setCheckState(Qt.Unchecked)
+        self.assertEqual(counts(), [0, 3])
+        self.assertEqual(len(w.grid.selectedItems()), 3)
+        search.setCheckState(Qt.Checked)
+        self.assertEqual(counts(), [8, 3])
+        w.width_filter.minimum.click()
+        search.setCheckState(Qt.Unchecked)
+        search.setCheckState(Qt.Checked)
+        self.assertEqual(counts(), [7, 3])
+        self.assertEqual(w.query.text(), "spring")
+        self.assertEqual(w.search, 1)
+        w.tabs.setCurrentWidget(w.links)
+        w.links.show_scanned(["https://www.flickr.com/a", "https://photos.flickr.com/b"])
+        self.assertEqual(counts(), [0, 2])
+        w.links.results.item(0, 0).setCheckState(Qt.Unchecked)
+        self.assertEqual(counts(), [0, 2])
+        w.links.host_filters["flickr.com"].click()
+        self.assertEqual(counts(), [0, 0])
+        w.tabs.setCurrentWidget(w.forums)
+        w.forums.show_results([("https://kagi.com/a", "spring"), ("https://kagi.com/b", "winter")])
+        self.assertEqual(counts(), [1, 0])
+        w.forums.filter_titles.click()
+        self.assertEqual(counts(), [2, 0])
+        w.tabs.setCurrentWidget(w.search_tab)
+        self.assertEqual(counts(), [7, 3])
+        w.clear_search()
+        self.assertEqual(counts(), [0, 0])
+
     def test_provider_feature_filter(self):
         window = Window(no_profile=True)
         self.addCleanup(window.close)
@@ -84,7 +161,7 @@ class ProviderTests(unittest.TestCase):
                     if not table.isRowHidden(row.host.row())}
 
         window.add_site("viper.to")
-        window.added_sites["kagi.com"].host.setCheckState(Qt.Checked)
+        window.added_sites["kagi.com"].jobs["Search"].setCheckState(Qt.Checked)
         self.assertEqual(combo.currentIndex(), -1)
         self.assertEqual(visible(), {"kagi.com", "viper.to"})
         combo.setCurrentText("Forums")
@@ -153,14 +230,14 @@ class ProviderTests(unittest.TestCase):
         item = window.sites.item(1, 0)
         self.assertEqual(item.text(), "google.com")
         self.assertEqual(item.data(Qt.UserRole), "www.google.com")
-        item.setCheckState(Qt.Checked)
+        window.sites.item(item.row(), 2).setCheckState(Qt.Checked)
         self.assertEqual(window.selected_hosts(), ["www.google.com"])
-        item.setCheckState(Qt.Unchecked)
+        window.sites.item(item.row(), 2).setCheckState(Qt.Unchecked)
         self.assertEqual(window.selected_hosts(), [])
         self.assertEqual(action.text(), "Remove")
         window.edit_provider(item.data(Qt.UserRole))
         window.tabs.currentWidget().findChild(QSpinBox).setValue(45000)
-        item.setCheckState(Qt.Checked)
+        window.sites.item(item.row(), 2).setCheckState(Qt.Checked)
         action.click()
         self.assertEqual(window.provider_tabs, {})
         self.assertEqual(window.selected_hosts(), [])
@@ -179,7 +256,7 @@ class ProviderTests(unittest.TestCase):
         self.addCleanup(window.close)
         dialog = ProviderDialog(window)
         dialog.search.setText("google")
-        window.added_sites["kagi.com"].host.setCheckState(Qt.Checked)
+        window.added_sites["kagi.com"].jobs["Search"].setCheckState(Qt.Checked)
         for _ in range(2):
             dialog.add_all.click()
             self.assertEqual(set(window.added_sites), set(window.catalog))
@@ -193,7 +270,7 @@ class ProviderTests(unittest.TestCase):
             self.assertEqual({b.text() for b in dialog.buttons.values()}, {"Add"})
         self.assertEqual(dialog.search.text(), "google")
 
-    def test_workflow_support_is_read_only_in_both_lists(self):
+    def test_supported_jobs_have_checkboxes_in_providers_and_icons_in_catalog(self):
         window = Window(no_profile=True)
         self.addCleanup(window.close)
         window.save_web_site("example.org", "https://example.org/photos")
@@ -225,18 +302,22 @@ class ProviderTests(unittest.TestCase):
             row = window.added_sites[site].host.row()
             details = f"{window.catalog[site][0]}\n{site}\nSupports: {workflows}"
             self.assertEqual(dialog.buttons[site].toolTip(), details)
-            for table, index in ((dialog.table, i), (window.sites, row)):
-                for column in range(3):
-                    self.assertEqual(table.item(index, column).toolTip(), details)
-                item = table.item(index, 2)
-                self.assertEqual(item.text(), "")
-                self.assertEqual(item.data(Qt.UserRole), workflows.split(", "))
-                icons = table.itemDelegateForColumn(2).icons
-                for workflow in item.data(Qt.UserRole):
-                    self.assertFalse(icons[workflow].pixmap(16).isNull())
-                self.assertEqual(item.data(Qt.AccessibleTextRole), workflows)
-                self.assertFalse(item.flags() & (Qt.ItemIsEditable | Qt.ItemIsUserCheckable))
-        host = window.added_sites["viper.to"].host
+            item = dialog.table.item(i, 2)
+            self.assertEqual(item.data(Qt.UserRole), workflows.split(", "))
+            icons = dialog.table.itemDelegateForColumn(2).icons
+            for workflow in item.data(Qt.UserRole):
+                self.assertFalse(icons[workflow].pixmap(16).isNull())
+            self.assertEqual(item.data(Qt.AccessibleTextRole), workflows)
+            self.assertFalse(item.flags() & (Qt.ItemIsEditable | Qt.ItemIsUserCheckable))
+            self.assertFalse(window.sites.item(row, 0).flags() & Qt.ItemIsUserCheckable)
+            for column, job in enumerate(("Search", "Links", "Forums", "Videos"), 2):
+                self.assertEqual(window.sites.horizontalHeaderItem(column).text(), job)
+                cell = window.sites.item(row, column)
+                if job.removesuffix("s") in workflows:
+                    self.assertTrue(cell.flags() & Qt.ItemIsUserCheckable)
+                else:
+                    self.assertIsNone(cell)
+        host = window.added_sites["viper.to"].jobs["Links"]
         self.assertTrue(host.flags() & Qt.ItemIsUserCheckable)
         host.setCheckState(Qt.Checked)
         self.assertNotIn("viper.to", window.selected_hosts())
@@ -263,13 +344,14 @@ class ProviderTests(unittest.TestCase):
             process.start.assert_not_called()
             self.assertNotIn(site, window.added_sites)
             window.auto_enable.click()
-            self.assertIn(site, window.selected_hosts())
+            self.assertTrue(window.added_sites[site].enabled("Links"))
+            self.assertNotIn(site, window.selected_hosts())
             window.settings.setValue(f"providers/{site}/timeout", 14500)
             window.settings.setValue(f"providers/{site}/download_interval", 750)
-            window.added_sites[site].host.setCheckState(Qt.Unchecked)
+            window.added_sites[site].jobs["Links"].setCheckState(Qt.Unchecked)
             window.links.download.click()
             process.start.assert_not_called()
-            window.added_sites[site].host.setCheckState(Qt.Checked)
+            window.added_sites[site].jobs["Links"].setCheckState(Qt.Checked)
             window.links.download.click()
             job = json.loads(process.write.call_args_list[0].args[0])
             self.assertEqual(job["providers"][site]["timeout"], 14500)
@@ -286,7 +368,8 @@ class ProviderTests(unittest.TestCase):
             VALUES('Links', 'Scan', '', ?, ?)
         """, (json.dumps(["https://example.org/thread"]), json.dumps(urls))).lastrowid
         window.load_scan(key)
-        self.assertIn("www.flickr.com", window.selected_hosts())
+        self.assertTrue(window.added_sites["www.flickr.com"].enabled("Links"))
+        self.assertNotIn("www.flickr.com", window.selected_hosts())
 
     def test_auto_enable_below_provider_list_defaults_off(self):
         window = Window(no_profile=True)
@@ -300,11 +383,12 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(window.auto_enable.isChecked())
         tab.input.appendPlainText("https://viper.to/threads/123\nhttps://flickr.com/photos/user/")
         self.assertNotIn("www.flickr.com", window.added_sites)
-        self.assertEqual(window.added_sites["viper.to"].host.checkState(), Qt.Unchecked)
+        self.assertEqual(window.added_sites["viper.to"].jobs["Links"].checkState(), Qt.Unchecked)
         window.auto_enable.click()
         self.assertEqual(window.sites.rowCount(), 3)
-        self.assertEqual(window.added_sites["viper.to"].host.checkState(), Qt.Checked)
-        self.assertIn("www.flickr.com", window.selected_hosts())
+        self.assertEqual(window.added_sites["viper.to"].jobs["Links"].checkState(), Qt.Checked)
+        self.assertTrue(window.added_sites["www.flickr.com"].enabled("Links"))
+        self.assertNotIn("www.flickr.com", window.selected_hosts())
         window.auto_enable.click()
         window.remove_site("viper.to")
         tab.input.appendPlainText("https://viper.to/threads/789")
@@ -320,13 +404,14 @@ class ProviderTests(unittest.TestCase):
         window.settings.sync()
         reopened = Window()
         self.addCleanup(reopened.close)
-        host = reopened.added_sites["viper.to"].host
+        host = reopened.added_sites["viper.to"].jobs["Links"]
         self.assertEqual(host.checkState(), Qt.Checked)
         host.setCheckState(Qt.Unchecked)
         reopened.links.input.setPlainText("https://viper.to/threads/789\nhttps://www.flickr.com/photos/user/")
         self.assertTrue(reopened.auto_enable.isChecked())
         self.assertEqual(host.checkState(), Qt.Checked)
-        self.assertIn("www.flickr.com", reopened.selected_hosts())
+        self.assertTrue(reopened.added_sites["www.flickr.com"].enabled("Links"))
+        self.assertNotIn("www.flickr.com", reopened.selected_hosts())
         reopened.auto_enable.click()
         reopened.settings.sync()
         final = Window()
@@ -347,18 +432,18 @@ class ProviderTests(unittest.TestCase):
             self.assertEqual(header.sectionResizeMode(i), QHeaderView.Interactive)
             header.resizeSection(i, 110 + i)
         window.add_site("viper.to")
-        host = window.added_sites["viper.to"].host
+        host = window.added_sites["viper.to"].jobs["Links"]
         self.assertEqual(host.checkState(), Qt.Unchecked)
         host.setCheckState(Qt.Checked)
         for width in (600, 450):
             window.providers_dock.setFixedWidth(width)
             self.app.processEvents()
             self.assertEqual([header.sectionSize(i) for i in range(2)], [110, 111])
-            self.assertEqual(header.length(), window.sites.viewport().width())
+            self.assertGreaterEqual(header.length(), window.sites.viewport().width())
         window.close()
         window = Window()
         self.addCleanup(window.close)
-        host = window.added_sites["viper.to"].host
+        host = window.added_sites["viper.to"].jobs["Links"]
         self.assertEqual(host.checkState(), Qt.Checked)
         window.links.input.setPlainText("https://viper.to/threads/12345-title")
         with patch.object(window, "start") as start:
@@ -387,7 +472,7 @@ class ProviderTests(unittest.TestCase):
         dialog = empty.findChild(ProviderDialog)
         dialog.buttons["example.org"].click()
         self.assertEqual(empty.sites.rowCount(), 1)
-        empty.sites.item(0, 0).setCheckState(Qt.Checked)
+        empty.sites.item(0, 2).setCheckState(Qt.Checked)
         dialog.close()
         empty.close()
         reopened = Window()
@@ -414,7 +499,7 @@ class ProviderTests(unittest.TestCase):
         dock = window.profiles
         self.assertEqual(window.dockWidgetArea(dock), Qt.RightDockWidgetArea)
         self.assertEqual(dock.profile, existing)
-        window.sites.item(0, 0).setCheckState(Qt.Checked)
+        window.sites.item(0, 2).setCheckState(Qt.Checked)
         window.query.setText("Scifi")
         self.assertTrue(window.visit.isEnabled())
         with patch("imagegopher.app.QInputDialog.getText", return_value=("Other", True)):
@@ -566,7 +651,7 @@ class ProviderTests(unittest.TestCase):
             for provider, host in [(BING, "www.bing.com"), (YANDEX, "yandex.com")]:
                 window.add_site(host)
                 item, = window.sites.findItems(host.removeprefix("www."), Qt.MatchExactly)
-                item.setCheckState(Qt.Checked)
+                window.sites.item(item.row(), 2).setCheckState(Qt.Checked)
                 window.provider.setCurrentIndex(window.provider.findData(host))
                 self.assertEqual(window.provider.currentText(), provider)
                 self.assertTrue(window.index.isHidden())

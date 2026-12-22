@@ -498,6 +498,23 @@ class LinksTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         return f"http://127.0.0.1:{server.server_port}/images", requests, body
 
+    def test_gallery_video_choice_does_not_block_images(self):
+        base, requests, body = self.image_server()
+        w = Window(no_profile=True)
+        self.addCleanup(w.close)
+        w.path.setText(str(self.root))
+        w.add_site("imgur.com")
+        row = w.added_sites["imgur.com"]
+        row.jobs["Links"].setCheckState(Qt.Checked)
+        with patch("imagegopher.app.link_site", return_value="imgur.com"):
+            w.start_download_links([base + "/still.gif", base + "/movie.mp4"])
+            self.assertTrue(w.transfer.process.waitForFinished(15000))
+            self.assertEqual(requests, ["/images/still.gif"], w.output.toPlainText())
+            row.jobs["Videos"].setCheckState(Qt.Checked)
+            w.start_download_links([base + "/movie.mp4"])
+            self.assertTrue(w.transfer.process.waitForFinished(15000))
+            self.assertEqual(requests, ["/images/still.gif", "/images/movie.mp4"], w.output.toPlainText())
+
     def test_scan_automatically_downloads_all_supported_links(self):
         base, requests, body = self.image_server()
         window = Window(no_profile=True)
@@ -539,7 +556,7 @@ class LinksTests(unittest.TestCase):
         self.assertTrue(window.transfer.process.waitForFinished(15000))
         self.assertEqual(requests, ["/images/local.gif"])
         self.assertEqual((self.root / "127.0.0.1/local.gif").read_bytes(), body)
-        self.assertEqual(window.added_sites["www.flickr.com"].host.checkState(), Qt.Unchecked)
+        self.assertEqual(window.added_sites["www.flickr.com"].jobs["Links"].checkState(), Qt.Unchecked)
         self.assertNotIn("Skipped 1 of 2 selected links", window.output.toPlainText())
         self.assertFalse(window.busy)
 

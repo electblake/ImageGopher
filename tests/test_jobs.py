@@ -64,7 +64,7 @@ class JobTests(unittest.TestCase):
         host = "127.0.0.1"
         w.save_web_site(host, base + "/")
         w.add_site(host)
-        w.added_sites[host].host.setCheckState(Qt.Checked)
+        w.added_sites[host].jobs["Search"].setCheckState(Qt.Checked)
         w.provider.setCurrentIndex(w.provider.findData(host))
         w.db.execute("INSERT INTO searches(id,provider,query,site) VALUES(1,'Web page','local',?)", (host,))
         for key, path in enumerate(("/first.gif", "/second.gif"), 1):

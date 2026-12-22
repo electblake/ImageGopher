@@ -102,7 +102,7 @@ class ActivityTests(unittest.TestCase):
         for site in hosts:
             if site not in w.added_sites:
                 w.add_site(site)
-            w.added_sites[site].host.setCheckState(Qt.Checked)
+            w.added_sites[site].jobs["Search"].setCheckState(Qt.Checked)
         w.provider.setCurrentIndex(0)
         w.start_visit()
         self.event("provider", hosts[0])
@@ -132,7 +132,7 @@ class ActivityTests(unittest.TestCase):
     def test_http_and_manual_stop_do_not_mark_provider_failing(self):
         w = self.window
         site = "kagi.com"
-        w.added_sites[site].host.setCheckState(Qt.Checked)
+        w.added_sites[site].jobs["Search"].setCheckState(Qt.Checked)
         for status in (401, 404, 200):
             w.start_visit()
             self.event("provider", site)
@@ -170,7 +170,7 @@ class ActivityTests(unittest.TestCase):
         w.db.commit()
         w.search = 1
         w.result_web = False
-        w.add_image(w.db.execute("SELECT * FROM images").fetchone())
+        w.load_search(1)
         w.grid.selectAll()
         w.path.setText(str(w.root))
         w.folder_format.setText("{site}")

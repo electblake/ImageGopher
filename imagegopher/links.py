@@ -106,6 +106,7 @@ class HostBar(QWidget):
 
 class ResultTable(QTableWidget):
     checks_changed = Signal()
+    counts_changed = Signal()
 
     def __init__(self, header):
         super().__init__(0, 4)
@@ -117,6 +118,7 @@ class ResultTable(QTableWidget):
         self.setSelectionMode(QAbstractItemView.NoSelection)
         self.setWordWrap(False)
         self.cellClicked.connect(self.open_result)
+        self.counts = Counter()
         self.itemChanged.connect(self.checks_changed)
 
     def add_to(self, layout):
@@ -135,10 +137,15 @@ class ResultTable(QTableWidget):
         return (self.item(row, 0) for row in range(self.rowCount()) if not self.isRowHidden(row))
 
     def update_counts(self):
+        counts = Counter()
         checked = visible = 0
         for item in self.visible_items():
+            counts[self.item(item.row(), 1).text()] += 1
             visible += 1
             checked += item.checkState() == Qt.Checked
+        if counts != self.counts:
+            self.counts = counts
+            self.counts_changed.emit()
         self.selection_count.setText(f"({checked}/{visible})")
         return checked, visible
 

@@ -259,6 +259,8 @@ def download_batch(links, directories, lock_dir, emit, resolve_conflicts, names,
         options = [(("extractor",), "base-directory", str(directory))]
         if host in providers:
             settings = providers[host]
+            if "videos" in settings and not settings["videos"]:
+                options.append((("extractor",), "file-filter", "extension not in exts_video"))
             options.append((("extractor",), "timeout", settings["timeout"] / 1000))
             if settings["download_interval"]:
                 options.append((("extractor",), "sleep", settings["download_interval"] / 1000))

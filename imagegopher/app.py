@@ -4,6 +4,7 @@ import logging
 import re
 import shutil
 import sys
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime
 from math import ceil
@@ -35,7 +36,7 @@ from .about import AboutDialog
 from .backend.yt_dlp import video_providers
 from .library import ROOT, library
 from .links import ForumsTab, LinksTab, selection_buttons
-from .outputs import LinkQueue, NameOptions, link_directories
+from .outputs import LinkQueue, NameOptions, image_domain, link_directories
 from .progress import QueueRow
 from .provider import (AUTOMATIC, DIRECT_MP4, ENABLED, FAMOUSBOARD, FORUM_ONLY, IMAGEFAP, KAGI,
                        SCROLLLER, SITES, UNQUOTED, WEB)
@@ -393,6 +394,18 @@ class ProviderRow:
     host: QTableWidgetItem
     last_used: QTableWidgetItem
     chrome: QAction
+    jobs: dict[str, QTableWidgetItem]
+    results: QTableWidgetItem
+
+    def enabled(self, job):
+        return job in self.jobs and self.jobs[job].checkState() == Qt.Checked
+
+
+JOBS = ("Search", "Links", "Forums", "Videos")
+SITE_ROLE = Qt.UserRole + 5
+SEARCH_IMAGES = """SELECT i.*, CASE WHEN s.provider=? THEN o.site ELSE s.site END AS origin
+                   FROM images i JOIN searches s ON i.search_id=s.id
+                   LEFT JOIN image_origins o ON o.image_id=i.id"""
 
 
 class CapabilityDelegate(QStyledItemDelegate):
@@ -443,7 +456,7 @@ class CapabilityDelegate(QStyledItemDelegate):
             x += step
 
 
-def set_provider_row(table, row, name, site, first, second):
+def supported_jobs(name):
     provider = PROVIDERS[name]
     workflows = []
     if provider.supports_search:
@@ -454,14 +467,19 @@ def set_provider_row(table, row, name, site, first, second):
         workflows.append("Forums")
     if name in DIRECT_MP4 or name.casefold() in video_providers():
         workflows.append("Video")
+    return workflows
+
+
+def catalog_items(name, site, first, second):
+    workflows = supported_jobs(name)
     supports = QTableWidgetItem()
     supports.setData(Qt.UserRole, workflows)
     supports.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
     supports.setData(Qt.AccessibleTextRole, ", ".join(workflows))
     details = f"{name}\n{site}\nSupports: {', '.join(workflows)}"
-    for column, item in enumerate((first, second, supports)):
+    for item in (first, second, supports):
         item.setToolTip(details)
-        table.setItem(row, column, item)
+    return first, second, supports
 
 
 class ProviderItem(QTableWidgetItem):
@@ -473,7 +491,9 @@ class ProviderTable(QTableWidget):
     def __init__(self, labels):
         super().__init__(0, len(labels))
         self.setHorizontalHeaderLabels(labels)
-        self.setItemDelegateForColumn(2, CapabilityDelegate(self))
+        self.catalog = "Supports" in labels
+        if self.catalog:
+            self.setItemDelegateForColumn(2, CapabilityDelegate(self))
         self.verticalHeader().hide()
         self.setEditTriggers(QTableWidget.NoEditTriggers)
         self.setSelectionBehavior(QTableWidget.SelectRows)
@@ -484,12 +504,15 @@ class ProviderTable(QTableWidget):
         header.setSortIndicatorClearable(True)
         header.sortIndicatorChanged.connect(self.apply_sort)
 
-    def append_provider(self, name, site, first, second):
+    def append_provider(self, first, *cells):
         row = self.rowCount()
         self.insertRow(row)
         first.position = self.next_position
         self.next_position += 1
-        set_provider_row(self, row, name, site, first, second)
+        self.setItem(row, 0, first)
+        for column, item in enumerate(cells, 1):
+            if item is not None:
+                self.setItem(row, column, item)
 
     def apply_sort(self):
         header = self.horizontalHeader()
@@ -499,6 +522,12 @@ class ProviderTable(QTableWidget):
             first = self.item(row, 0)
             if column == -1:
                 first.sort_key = first.position
+            elif not self.catalog and column >= 2:
+                item = self.item(row, column)
+                if column == 6:
+                    first.sort_key = item.data(Qt.DisplayRole)
+                else:
+                    first.sort_key = item.checkState().value if item else -1
             elif column == 2:
                 first.sort_key = self.item(row, 2).data(Qt.AccessibleTextRole)
             elif column == 3:
@@ -546,7 +575,7 @@ class ProviderDialog(QDialog):
         name = self.owner.catalog[site][0]
         hostname = QTableWidgetItem(site)
         hostname.setData(Qt.UserRole, site.casefold())
-        self.table.append_provider(name, site, ProviderItem(name), hostname)
+        self.table.append_provider(*catalog_items(name, site, ProviderItem(name), hostname))
         action = button("", lambda: self.toggle(site))
         action.setToolTip(self.table.item(i, 2).toolTip())
         action.setAutoDefault(False)
@@ -595,7 +624,7 @@ class Window(QMainWindow):
             self.settings = QSettings(str(config / "settings.ini"), QSettings.IniFormat)
         self.db = library(self.root)
         self.setWindowTitle("ImageGopher")
-        self.resize(1350, 960)
+        self.resize(1400, 960)
         self.view_menu = self.menuBar().addMenu("&View")
         self.updates = UpdateDialog(self)
         help_menu = self.menuBar().addMenu("&Help")
@@ -639,6 +668,7 @@ class Window(QMainWindow):
             body.addWidget(dimension)
             dimension.changed.connect(self.filter_images)
         self.grid = ThumbnailGrid()
+        self.search_counts = Counter()
         self.layout_mode = QComboBox()
         self.layout_mode.setAccessibleName("Thumbnail layout")
         self.layout_mode.addItems(["Grid", "Masonry"])
@@ -674,6 +704,9 @@ class Window(QMainWindow):
         self.image_providers()
         self.links.input.textChanged.connect(self.detect_link_providers)
         self.history_panel()
+        self.grid.model().modelReset.connect(self.reset_counts)
+        self.links.results.counts_changed.connect(self.show_counts)
+        self.forums.results.counts_changed.connect(self.show_counts)
         self.setup_query_history()
         self.downloads_panel()
         self.profiles = BrowserProfiles(self)
@@ -682,7 +715,7 @@ class Window(QMainWindow):
         self.view_menu.addAction(self.profiles.toggleViewAction())
         self.profiles.open_requested.connect(lambda path: self.open_browser("about:blank", path))
         self.activity_panel()
-        self.resizeDocks([self.providers_dock, self.downloads_dock], [360, 280], Qt.Horizontal)
+        self.resizeDocks([self.providers_dock, self.downloads_dock], [555, 280], Qt.Horizontal)
         self.resizeDocks([self.activity_dock], [180], Qt.Vertical)
         self.provider_tabs = {}
         self.tabs.setTabsClosable(True)
@@ -870,6 +903,7 @@ class Window(QMainWindow):
             self.capability = capability
             self.history_filter.clear()
             self.populate_history()
+        self.show_counts()
 
     def populate_history(self):
         self.history_list.clear()
@@ -1070,12 +1104,11 @@ class Window(QMainWindow):
         self.feature_filter.addItems(["All features", "Search", "Links", "Forums", "Video"])
         self.feature_filter.currentIndexChanged.connect(self.filter_sites)
         layout.addWidget(self.feature_filter)
-        self.sites = ProviderTable(["Site", "Last", "Supports"])
+        self.sites = ProviderTable(["Site", "Last", *JOBS, "Results"])
         self.sites.model().layoutChanged.connect(self.filter_sites)
         header = self.sites.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.Interactive)
-        supports_width = header.sectionSizeHint(2)
-        for column, width in enumerate((145, 85, supports_width)):
+        for column, width in enumerate((110, 70, *(header.sectionSizeHint(i) for i in range(2, 7)))):
             self.sites.setColumnWidth(column, width)
         header.setStretchLastSection(True)
         self.sites.setSelectionMode(QTableWidget.SingleSelection)
@@ -1111,7 +1144,7 @@ class Window(QMainWindow):
             return
         feature = self.feature_filter.currentText()
         for row in range(self.sites.rowCount()):
-            workflows = self.sites.item(row, 2).data(Qt.UserRole)
+            workflows = supported_jobs(self.catalog[self.sites.item(row, 0).data(Qt.UserRole)][0])
             self.sites.setRowHidden(row, bool(feature) and feature not in workflows)
 
     def refresh_last_used(self):
@@ -1162,6 +1195,8 @@ class Window(QMainWindow):
             if key == "index_interval" and (name == FAMOUSBOARD or name in FORUM_ONLY):
                 initial = 3000
             settings[key] = self.settings.value(f"providers/{site}/{key}", initial, type=int)
+        if "Video" in supported_jobs(name):
+            settings["videos"] = site in self.added_sites and self.added_sites[site].enabled("Videos")
         if name == IMAGEFAP:
             settings["perpage"] = self.settings.value(f"providers/{site}/perpage", 150, type=int)
         return settings
@@ -1253,16 +1288,33 @@ class Window(QMainWindow):
     def save_sites(self):
         self.settings.setValue("providers/added", json.dumps(list(self.added_sites)))
         self.refresh_providers()
+        self.show_counts()
 
     def insert_site(self, site):
         host = ProviderItem(site.removeprefix("www."))
         host.setData(Qt.UserRole, site)
         action = QAction("Open in Chrome", self)
         action.triggered.connect(lambda: self.open_browser(self.catalog[site][1], str(self.profiles.profile)))
-        self.added_sites[site] = ProviderRow(host, QTableWidgetItem(), action)
-        checked = self.settings.value("enabled/" + site, False, type=bool)
-        host.setCheckState(Qt.Checked if checked else Qt.Unchecked)
-        self.sites.append_provider(self.catalog[site][0], site, host, self.added_sites[site].last_used)
+        host.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+        name = self.catalog[site][0]
+        legacy = self.settings.value("enabled/" + site, False, type=bool)
+        jobs = {}
+        for feature in supported_jobs(name):
+            job = "Videos" if feature == "Video" else feature
+            key = f"providers/{site}/enabled/{job}"
+            checked = self.settings.value(key, legacy, type=bool)
+            self.settings.setValue(key, checked)
+            item = QTableWidgetItem()
+            item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
+            item.setData(Qt.UserRole, site)
+            item.setToolTip(f"{job} — {site}")
+            jobs[job] = item
+        results = QTableWidgetItem()
+        results.setData(Qt.DisplayRole, 0)
+        results.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        row = ProviderRow(host, QTableWidgetItem(), action, jobs, results)
+        self.added_sites[site] = row
+        self.sites.append_provider(host, row.last_used, *(jobs.get(job) for job in JOBS), results)
         self.update_last_used_cell(site)
         if self.sites.horizontalHeader().sortIndicatorSection() != -1:
             self.sites.apply_sort()
@@ -1272,18 +1324,25 @@ class Window(QMainWindow):
             self.sites.setCurrentItem(host)
 
     def toggle_site(self, item):
-        if item.column() != 0:
+        if item.column() not in range(2, 6):
             return
         site = item.data(Qt.UserRole)
-        self.settings.setValue("enabled/" + site, item.checkState() == Qt.Checked)
-        if PROVIDERS[self.catalog[site][0]].supports_search:
-            self.refresh_providers()
-        if PROVIDERS[self.catalog[site][0]].supports_forums:
+        job = JOBS[item.column() - 2]
+        self.settings.setValue(f"providers/{site}/enabled/{job}", item.checkState() == Qt.Checked)
+        if self.sites.horizontalHeader().sortIndicatorSection() == item.column():
+            self.sites.apply_sort()
+        if job == "Search":
+            self.populate_providers()
+            self.configure_search()
+            if not self.search and not self.discovery.active and self.web_mode and not self.query.text():
+                self.query.setText(self.enabled[self.selected_hosts()[0]][1])
+            self.filter_images()
+        if job in ("Search", "Forums"):
             self.refresh_session()
 
     def enabled_forums(self):
         return {site: self.catalog[site][0] for site, row in self.added_sites.items()
-                if row.host.checkState() == Qt.Checked and PROVIDERS[self.catalog[site][0]].supports_forums}
+                if row.enabled("Forums")}
 
     def refresh_providers(self):
         self.populate_providers()
@@ -1296,7 +1355,7 @@ class Window(QMainWindow):
         self.provider.addItem(self.ALL_PROVIDERS, "")
         self.enabled.clear()
         for site, provider in self.added_sites.items():
-            if PROVIDERS[self.catalog[site][0]].supports_search and provider.host.checkState() == Qt.Checked:
+            if provider.enabled("Search"):
                 self.enabled[site] = self.catalog[site]
                 name = self.catalog[site][0]
                 self.provider.addItem(site if name == WEB else name, site)
@@ -1320,16 +1379,20 @@ class Window(QMainWindow):
             if field.text() != text:
                 field.setText(text)
 
-    def switch(self):
+    def configure_search(self):
         hosts = self.selected_hosts()
         self.web_mode = len(hosts) == 1 and self.enabled[hosts[0]][0] == WEB
-        self.result_web = self.web_mode
-        self.only_links.setVisible(self.web_mode)
         self.query.setPlaceholderText("URL" if self.web_mode else "Query")
         self.query.setCompleter(None if self.web_mode else self.search_completer)
-        self.query.setText(self.enabled[hosts[0]][1] if self.web_mode else self.links.query.text())
         self.visit.setText("Open" if self.web_mode else "Search")
-        self.index.setVisible(len(hosts) == 1 and self.enabled[hosts[0]][0] not in AUTOMATIC)
+        if not self.discovery.active:
+            self.index.setVisible(len(hosts) == 1 and self.enabled[hosts[0]][0] not in AUTOMATIC)
+
+    def switch(self):
+        self.configure_search()
+        self.result_web = self.web_mode
+        self.only_links.setVisible(self.web_mode)
+        self.query.setText(self.enabled[self.selected_hosts()[0]][1] if self.web_mode else self.links.query.text())
         self.search = None
         self.grid.clear()
         self.refresh_session()
@@ -1348,11 +1411,12 @@ class Window(QMainWindow):
         self.busy = busy
         for provider in self.added_sites.values():
             provider.chrome.setEnabled(not busy)
-        for widget in (self.sites, self.manage_providers, self.profiles.widget(), self.history_dock.widget()):
+        for widget in (self.manage_providers, self.profiles.widget(), self.history_dock.widget()):
             widget.setEnabled(not busy)
         self.provider.setEnabled(not self.discovery.active)
         self.clear.setEnabled(not self.discovery.active)
         if not self.discovery.active:
+            self.configure_search()
             self.index.setEnabled(False)
         self.refresh_session()
         self.update_actions()
@@ -1422,8 +1486,9 @@ class Window(QMainWindow):
         self.grid.clear()
         self.result_web = search["provider"] == WEB
         self.only_links.setVisible(self.result_web)
-        for image in self.db.execute("SELECT * FROM images WHERE search_id=? ORDER BY id", (self.search,)):
+        for image in self.db.execute(SEARCH_IMAGES + " WHERE i.search_id=? ORDER BY i.id", (ENABLED, key)):
             self.add_image(image)
+        self.show_counts()
         self.update_actions()
 
     def add_image(self, image):
@@ -1436,6 +1501,7 @@ class Window(QMainWindow):
         item.setData(Qt.UserRole + 2, (image["width"], image["height"]))
         item.setToolTip(f"{image['title']}\n{image['url']}")
         item.setData(Qt.UserRole + 3, self.result_web and image["linked"])
+        item.setData(SITE_ROLE, image["origin"])
         item.setData(SAVED_ROLE, False)
         self.grid.addItem(item)
         self.filter_image(item)
@@ -1447,14 +1513,41 @@ class Window(QMainWindow):
         visible = self.width_filter.matches(width) and self.height_filter.matches(height)
         if self.result_web and self.only_links.isChecked():
             visible = visible and bool(item.data(Qt.UserRole + 3))
-        if not visible:
+        site = item.data(SITE_ROLE)
+        if site in self.added_sites:
+            visible = visible and self.added_sites[site].enabled("Search")
+        if visible:
+            self.search_counts[site] += 1
+        else:
             item.setSelected(False)
         item.setHidden(not visible)
 
+    def reset_counts(self):
+        self.search_counts.clear()
+        self.show_counts()
+
+    def show_counts(self):
+        tab = self.tabs.currentWidget()
+        if tab in (self.links, self.forums):
+            counts = Counter()
+            for domain, count in tab.results.counts.items():
+                site = link_site(domain)
+                counts[image_domain(site) if site else domain] += count
+        else:
+            counts = self.search_counts
+        with QSignalBlocker(self.sites):
+            for site, provider in self.added_sites.items():
+                key = image_domain(site) if tab in (self.links, self.forums) else site
+                provider.results.setData(Qt.DisplayRole, counts[key])
+        if self.sites.horizontalHeader().sortIndicatorSection() == 6:
+            self.sites.apply_sort()
+
     def filter_images(self):
+        self.search_counts.clear()
         with QSignalBlocker(self.grid):
             for index in range(self.grid.count()):
                 self.filter_image(self.grid.item(index))
+        self.show_counts()
         self.update_actions()
 
     def mark_saved(self, item, path):
@@ -1486,7 +1579,7 @@ class Window(QMainWindow):
         ready = (self.profiles.profile / "Local State").is_file()
         self.download.setEnabled(bool(downloadable and folder and ready))
         self.download.setText(f"Download ({downloadable})" if downloadable else "Download")
-        self.heading.setText(str(count))
+        self.heading.setText(str(sum(self.search_counts.values())))
         self.folder.setEnabled(bool(folder) and Path(folder).is_dir())
 
     def open_source(self, item):
@@ -1599,7 +1692,7 @@ class Window(QMainWindow):
     def disabled_link_sites(self, links):
         sites = {link_site(QUrl(url).host()) for url in links}
         return [site for site in self.catalog if site in sites
-                and (site not in self.added_sites or self.added_sites[site].host.checkState() != Qt.Checked)]
+                and (site not in self.added_sites or not self.added_sites[site].enabled("Links"))]
 
     def set_auto_enable(self, checked):
         self.settings.setValue("providers/auto_enable_links", checked)
@@ -1617,11 +1710,12 @@ class Window(QMainWindow):
                 for site in sites:
                     if site not in self.added_sites:
                         self.insert_site(site)
-                    self.added_sites[site].host.setCheckState(Qt.Checked)
-                    self.settings.setValue("enabled/" + site, True)
+                    self.added_sites[site].jobs["Links"].setCheckState(Qt.Checked)
+                    self.settings.setValue(f"providers/{site}/enabled/Links", True)
             self.settings.setValue("providers/added", json.dumps(list(self.added_sites)))
-            self.populate_providers()
-            self.refresh_session()
+            if self.sites.horizontalHeader().sortIndicatorSection() == 3:
+                self.sites.apply_sort()
+            self.show_counts()
 
     def start_search_forums(self):
         forum_sites = self.enabled_forums()
@@ -1641,7 +1735,7 @@ class Window(QMainWindow):
 
     def start_scan_links(self, links):
         providers = {self.catalog[site][0]: self.provider_settings(site) for site, row in self.added_sites.items()
-                     if row.host.checkState() == Qt.Checked and PROVIDERS[self.catalog[site][0]].supports_links}
+                     if row.enabled("Links")}
         self.start(action="scan_links", links=links, profile=str(self.profiles.profile), providers=providers)
 
     def start_check_links(self, links):
@@ -1649,7 +1743,7 @@ class Window(QMainWindow):
 
     def link_download_options(self, detect):
         sites = {site: self.provider_settings(site) for site in LINK_NAMES
-                 if detect or (site in self.added_sites and self.added_sites[site].host.checkState() == Qt.Checked)}
+                 if detect or (site in self.added_sites and self.added_sites[site].enabled("Links"))}
         return dict(query=self.links.query.text().strip(), folder=self.path.text(),
                     folder_format=self.folder_format.text(), sites=sites, **self.download_options())
 
@@ -2074,8 +2168,9 @@ class Job:
                 self.window.update_actions()
             elif kind == "image":
                 self.visit_count += 1
-                image = self.window.db.execute("SELECT * FROM images WHERE id=?", data).fetchone()
+                image = self.window.db.execute(SEARCH_IMAGES + " WHERE i.id=?", (ENABLED, data[0])).fetchone()
                 self.window.add_image(image)
+                self.window.show_counts()
                 if self.window.capability == "Search":
                     entry = self.window.history_list.itemWidget(self.window.history_list.item(0))
                     entry.findChild(QLabel, "results").setText(f"{self.window.grid.count():,}")

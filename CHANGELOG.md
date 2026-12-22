@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added separate **Search**, **Links**, **Forums** and **Videos** checkboxes for each supported provider. Existing site choices carried over to each supported job.
+- Added a **Results** column that counts all matching items in the active grid, including those below the fold.
+
+### Changed
+
+- Made **Search** hide or restore a provider’s results immediately, even during a search. Kept the query and other filters intact.
+- Limited automatic provider activation to **Links** so it leaves other job settings unchanged.
+
 ## [0.15.0] - 2026-12-19
 
 ### Fixed

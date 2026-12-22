@@ -75,7 +75,7 @@ class ThumbnailTests(unittest.TestCase):
         i = self.grid.count()
         self.window.add_image(dict(id=i, url=f"https://example.org/{i}", source=f"https://source.org/{i}",
                                    title="Title", preview=bytes(preview.data()), width=width, height=height,
-                                   linked=linked, saved=saved))
+                                   linked=linked, saved=saved, origin="example.org"))
         return self.grid.item(i)
 
     def selected(self):

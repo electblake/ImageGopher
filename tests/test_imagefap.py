@@ -48,7 +48,7 @@ class ImageFapTests(unittest.TestCase):
         window.tabs.setCurrentWidget(tab)
         for host in ("www.imagefap.com", "viper.to"):
             window.add_site(host)
-            window.added_sites[host].host.setCheckState(Qt.Checked)
+            window.added_sites[host].jobs["Forums"].setCheckState(Qt.Checked)
         self.assertNotIn("www.imagefap.com", window.selected_hosts())
         window.settings.setValue("providers/www.imagefap.com/perpage", 10)
         window.settings.setValue("providers/www.imagefap.com/index_interval", 0)

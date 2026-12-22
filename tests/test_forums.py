@@ -118,12 +118,12 @@ class ForumTests(unittest.TestCase):
         window.tabs.setCurrentWidget(tab)
         self.assertIsNone(tab.findChild(QComboBox))
         (window.profiles.profile / "Local State").touch()
-        window.added_sites["kagi.com"].host.setCheckState(Qt.Checked)
+        window.added_sites["kagi.com"].jobs["Search"].setCheckState(Qt.Checked)
         tab.query.setText("Keira Knightley")
         self.assertFalse(tab.search.isEnabled())
         for host in ("viper.to", "www.famousboard.com"):
             window.add_site(host)
-            window.added_sites[host].host.setCheckState(Qt.Checked)
+            window.added_sites[host].jobs["Forums"].setCheckState(Qt.Checked)
         window.settings.setValue("providers/viper.to/timeout", 30000)
         window.settings.setValue("providers/www.famousboard.com/timeout", 45000)
         with patch.object(window.discovery, "start_worker") as start:
@@ -155,7 +155,7 @@ class ForumTests(unittest.TestCase):
         window.load_scan(scan["id"])
         tab.send.click()
         self.assertEqual(window.links.inputs, [first[0], second[0]])
-        window.added_sites["viper.to"].host.setCheckState(Qt.Unchecked)
+        window.added_sites["viper.to"].jobs["Forums"].setCheckState(Qt.Unchecked)
         with patch.object(window, "start") as start:
             tab.search.click()
             self.assertEqual(list(start.call_args.kwargs["providers"]), [FAMOUSBOARD])
@@ -357,7 +357,7 @@ class ForumTests(unittest.TestCase):
         (window.profiles.profile / "Local State").touch()
         window.query.setText('"Keira Knightley"')
         self.assertFalse(tab.search.isEnabled())
-        window.added_sites["viper.to"].host.setCheckState(Qt.Checked)
+        window.added_sites["viper.to"].jobs["Forums"].setCheckState(Qt.Checked)
         with patch.object(window.discovery, "start_worker") as start:
             tab.search.click()
             self.assertEqual(start.call_args.args[1]["query"], "Keira Knightley")

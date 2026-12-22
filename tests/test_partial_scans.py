@@ -24,7 +24,7 @@ class PartialScanTests(unittest.TestCase):
         self.tab = self.window.links
         self.window.tabs.setCurrentWidget(self.tab)
         self.window.add_site("www.famousboard.com")
-        self.window.added_sites["www.famousboard.com"].host.setCheckState(Qt.Checked)
+        self.window.added_sites["www.famousboard.com"].jobs["Links"].setCheckState(Qt.Checked)
         self.window.path.setText(str(self.window.root))
         self.thread = SITES[FAMOUSBOARD] + "threads/41-Example"
         self.tab.input.setPlainText(self.thread)

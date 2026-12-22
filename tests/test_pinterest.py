@@ -65,7 +65,11 @@ class PinterestTests(unittest.TestCase):
         self.assertNotIn("pinterest.com", window.selected_hosts())
         self.assertEqual(window.provider.findData("pinterest.com"), -1)
         self.assertNotIn(PINTEREST, AUTOMATIC)
-        self.assertEqual(window.enabled_forums(), {"pinterest.com": PINTEREST})
+        self.assertEqual(window.enabled_forums(), {})
+        self.assertTrue(window.added_sites["pinterest.com"].enabled("Links"))
+        window.tabs.setCurrentWidget(window.links)
+        window.links.show_scanned([board, pin, "https://pinterest.co.uk/a/"])
+        self.assertEqual(window.added_sites["pinterest.com"].results.text(), "3")
         with patch.object(browser, "browser_context") as session, patch("imagegopher.worker.emit"):
             self.assertEqual(scan_links(self.root, window.links.inputs, {PINTEREST: {}}), [board, pin])
             session.assert_not_called()

@@ -30,7 +30,7 @@ class DimensionFilterTests(unittest.TestCase):
     def add(self, width, height):
         self.window.add_image(dict(id=self.grid.count(), width=width, height=height,
                                    url="https://example.org/image", source="", title="",
-                                   preview=b"", saved=None))
+                                   preview=b"", saved=None, origin="example.org"))
 
     def visible(self):
         return [i for i in range(self.grid.count()) if not self.grid.item(i).isHidden()]

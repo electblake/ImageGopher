@@ -263,7 +263,7 @@ def download(profile, db, search, ids, folder, folder_format, providers, threads
         if wikimedia:
             intervals["Wikimedia"] = 10
         jobs.append(Download(key, image["url"], directory, headers, settings["timeout"], host, intervals,
-                             resolve_conflicts, names, image["provider"] in DIRECT_MP4))
+                             resolve_conflicts, names, image["provider"] in DIRECT_MP4 and settings["videos"]))
     run_downloads(db, jobs, state, threads, threads_per_host)
     emit("downloaded", os.path.commonpath(directories))
 

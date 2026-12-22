@@ -26,7 +26,7 @@ class QueueIsolationTests(unittest.TestCase):
         (w.profiles.profile / "Local State").touch()
         w.path.setText(str(w.root / "original"))
         w.folder_format.setText("{query}")
-        w.added_sites["kagi.com"].host.setCheckState(Qt.Checked)
+        w.added_sites["kagi.com"].jobs["Search"].setCheckState(Qt.Checked)
         w.query.setText("spring")
         self.discovery = self.enterContext(patch.object(w.discovery, "start_worker"))
         self.transfer = self.enterContext(patch.object(w.transfer, "start_worker"))
@@ -67,6 +67,27 @@ class QueueIsolationTests(unittest.TestCase):
         w.discovery.stop()
         w.discovery.worker_finished(1)
 
+    def test_disable_search_during_visit_hides_late_results_until_rechecked(self):
+        w = self.window
+        w.visit.click()
+        self.images()
+        deliver(w.discovery, "search", 1)
+        deliver(w.discovery, "image", 1)
+        row = w.added_sites["kagi.com"]
+        self.assertTrue(w.sites.isEnabled())
+        self.assertEqual(row.results.text(), "1")
+        row.jobs["Search"].setCheckState(Qt.Unchecked)
+        deliver(w.discovery, "image", 2)
+        self.assertEqual(row.results.text(), "0")
+        self.assertFalse(w.visit.isEnabled())
+        self.assertTrue(all(w.grid.item(i).isHidden() for i in range(2)))
+        row.jobs["Search"].setCheckState(Qt.Checked)
+        self.assertEqual(row.results.text(), "2")
+        self.assertFalse(any(w.grid.item(i).isHidden() for i in range(2)))
+        self.discovery.assert_called_once()
+        deliver(w.discovery, "indexed", 2)
+        w.discovery.worker_finished(0)
+
     def test_provider_detection_preserves_live_search_and_download_ids(self):
         w = self.window
         w.auto_enable.click()
@@ -76,7 +97,7 @@ class QueueIsolationTests(unittest.TestCase):
         deliver(w.discovery, "image", 1)
         w.grid.selectAll()
         w.links.input.setPlainText("https://www.flickr.com/photos/example/12345/")
-        self.assertIn("www.flickr.com", w.selected_hosts())
+        self.assertNotIn("www.flickr.com", w.selected_hosts())
         deliver(w.discovery, "image", 2)
         deliver(w.discovery, "indexed", 2)
         w.discovery.worker_finished(0)
@@ -87,6 +108,7 @@ class QueueIsolationTests(unittest.TestCase):
         payload = self.transfer.call_args.args[1]
         self.assertEqual((payload["search"], payload["ids"]), (1, [1]))
         w.transfer.worker_finished(0)
+        w.added_sites["www.flickr.com"].jobs["Search"].setCheckState(Qt.Checked)
         w.provider.setCurrentIndex(w.provider.findData("www.flickr.com"))
         self.assertIsNone(w.search)
         self.assertEqual(w.grid.count(), 0)
@@ -94,7 +116,7 @@ class QueueIsolationTests(unittest.TestCase):
     def test_active_forum_query_survives_edits_in_both_other_tabs(self):
         w = self.window
         w.add_site("viper.to")
-        w.added_sites["viper.to"].host.setCheckState(Qt.Checked)
+        w.added_sites["viper.to"].jobs["Forums"].setCheckState(Qt.Checked)
         w.forums.search.click()
         rows = [["https://example.org/1", "spring one"], ["https://example.org/2", "spring two"]]
         deliver(w.discovery, "forums", rows[:1])
@@ -113,7 +135,7 @@ class QueueIsolationTests(unittest.TestCase):
     def test_waiting_forum_job_uses_submitted_filter(self):
         w = self.window
         w.add_site("viper.to")
-        w.added_sites["viper.to"].host.setCheckState(Qt.Checked)
+        w.added_sites["viper.to"].jobs["Forums"].setCheckState(Qt.Checked)
         w.visit.click()
         w.forums.search.click()
         w.query.setText("summer")

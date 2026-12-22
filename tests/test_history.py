@@ -32,7 +32,7 @@ class HistoryTests(unittest.TestCase):
         db.close()
         self.window = Window()
         self.addCleanup(self.window.close)
-        self.window.sites.item(0, 0).setCheckState(Qt.Checked)
+        self.window.sites.item(0, 2).setCheckState(Qt.Checked)
 
     def row_buttons(self, index):
         rows = self.window.history_list
@@ -240,9 +240,12 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(rows.count(), 0)
         reopened.tabs.setCurrentWidget(reopened.search_tab)
         self.assertEqual(rows.count(), 1)
-        reopened.sites.item(0, 0).setCheckState(Qt.Unchecked)
+        reopened.sites.item(0, 2).setCheckState(Qt.Unchecked)
         rows.itemWidget(rows.item(0)).findChildren(QPushButton)[0].click()
         self.assertEqual(reopened.grid.count(), 1)
+        self.assertTrue(reopened.grid.item(0).isHidden())
+        reopened.sites.item(0, 2).setCheckState(Qt.Checked)
+        self.assertFalse(reopened.grid.item(0).isHidden())
 
     def test_only_history_restores_a_search(self):
         window = self.window
