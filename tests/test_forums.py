@@ -161,21 +161,24 @@ class ForumTests(unittest.TestCase):
         window.remove_site("www.famousboard.com")
         self.assertFalse(tab.search.isEnabled())
 
-    def test_scrolller_prompt(self):
+    def test_browser_prompts(self):
         window = Window(no_profile=True)
         self.addCleanup(window.close)
-        process = Mock()
-        process.canReadLine.side_effect = [True, False, True, False]
-        process.readLine.side_effect = [b'["scrolller_verification", 456]', b'["scrolller_verified"]']
-        with patch("imagegopher.app.foreground_chrome") as foreground:
-            window.discovery.events(process)
-            foreground.assert_not_called()
-            self.assertTrue(window.verification.isVisible())
-            self.assertIn("Scrolller", window.verification.instruction.text())
-            window.verification.show_chrome.click()
-            foreground.assert_called_once_with(456)
-        window.discovery.events(process)
-        self.assertFalse(window.verification.isVisible())
+        for start, end, instruction in (("scrolller_verification", "scrolller_verified", "Scrolller"),
+                                        ("reddit_login", "verified", "Sign in to Reddit")):
+            with self.subTest(start=start):
+                process = Mock()
+                process.canReadLine.side_effect = [True, False, True, False]
+                process.readLine.side_effect = [json.dumps([start, 456]).encode(), json.dumps([end]).encode()]
+                with patch("imagegopher.app.foreground_chrome") as foreground:
+                    window.discovery.events(process)
+                    foreground.assert_not_called()
+                    self.assertTrue(window.verification.isVisible())
+                    self.assertIn(instruction, window.verification.instruction.text())
+                    window.verification.show_chrome.click()
+                    foreground.assert_called_once_with(456)
+                window.discovery.events(process)
+                self.assertFalse(window.verification.isVisible())
 
     def test_famousboard_prompt(self):
         window = Window(no_profile=True)

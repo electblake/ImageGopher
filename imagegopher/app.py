@@ -2087,11 +2087,13 @@ class Job:
                 pid, host = data
                 logger.info(f"{host} needs verification in Chrome.")
                 self.window.verification.show_for(pid, host, f"Complete the verification prompt for {host} in Chrome.")
-            elif kind in ("google_verification", "yandex_verification", "forum_verification", "scrolller_verification"):
+            elif kind in ("google_verification", "yandex_verification", "forum_verification",
+                          "scrolller_verification", "reddit_login"):
                 provider, instruction = {
                     "google_verification": ("Google Images", "Complete Google's prompt in Chrome."),
                     "yandex_verification": ("Yandex Images", "Complete Yandex's prompt in Chrome."),
                     "forum_verification": (FAMOUSBOARD, "Complete the CAPTCHA in Chrome, then click Search Now."),
+                    "reddit_login": ("Reddit", "Sign in to Reddit in Chrome to continue searching."),
                     "scrolller_verification": (SCROLLLER, "Complete Scrolller's human verification in Chrome."),
                 }[kind]
                 logger.info(f"{provider} needs verification in Chrome.")

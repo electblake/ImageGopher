@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Switched Reddit searches in **Forums** to Reddit’s classic search page in the selected Chrome profile. Searches now use the profile’s existing sign-in and prompt you in Chrome if Reddit requires login.
+
 ## [0.17.0] - 2026-12-27
 
 ### Added
