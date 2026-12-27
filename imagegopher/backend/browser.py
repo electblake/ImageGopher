@@ -235,37 +235,39 @@ def open_results(page, adapter, url, seen, settings):
     return paced_results(page, results, settings["index_interval"])
 
 
-def download_thread(inbox, state):
-    # Playwright's synchronous API and its event loop belong to this thread.
+@contextmanager
+def download_client(state):
+    # Playwright and its event loop stay on a single executor thread.
     with sync_playwright() as playwright:
         client = playwright.request.new_context(storage_state=state)
-        mime_types = QMimeDatabase()
-        while (task := inbox.get()) is not None:
-            job, result = task
-            response = client.get(job.url, headers=job.headers, timeout=job.timeout)
-            if response.ok:
-                body = response.body()
-                mime = mime_types.mimeTypeForData(body).name()
-                video = job.allow_mp4 and mime == "video/mp4"
-                if mime.startswith("image/") or video:
-                    prefix = "video" if video else "image"
-                    stem = job.names.clean(f"{prefix}-{job.key:06}")
-                    extension = ".mp4" if video else EXTENSIONS[mime]
-                    path = job.directory / (stem + extension)
-                    number = 1
-                    while job.resolve_conflicts and path.exists():
-                        path = job.directory / f"{stem}.{number}{extension}"
-                        number += 1
-                    with path.open("xb") as output:
-                        output.write(body)
-                    event = ("saved", job.key, str(path))
-                else:
-                    event = ("skipped", job.key, f"Non-image response: {mime}", job.url)
-                del body
-            else:
-                event = ("skipped", job.key, f"HTTP {response.status}", job.url)
-            delay = server_delay(response)
-            cooldown = (urlsplit(response.url).hostname, delay) if delay is not None else None
-            response.dispose()
-            result.set_result((event, cooldown))
+        yield client, QMimeDatabase()
         client.dispose()
+
+
+def download_image(client, mime_types, job):
+    response = client.get(job.url, headers=job.headers, timeout=job.timeout)
+    if response.ok:
+        body = response.body()
+        mime = mime_types.mimeTypeForData(body).name()
+        video = job.allow_mp4 and mime == "video/mp4"
+        if mime.startswith("image/") or video:
+            prefix = "video" if video else "image"
+            stem = job.names.clean(f"{prefix}-{job.key:06}")
+            extension = ".mp4" if video else EXTENSIONS[mime]
+            path = job.directory / (stem + extension)
+            number = 1
+            while job.resolve_conflicts and path.exists():
+                path = job.directory / f"{stem}.{number}{extension}"
+                number += 1
+            with path.open("xb") as output:
+                output.write(body)
+            event = ("saved", job.key, str(path))
+        else:
+            event = ("skipped", job.key, f"Non-image response: {mime}", job.url)
+        del body
+    else:
+        event = ("skipped", job.key, f"HTTP {response.status}", job.url)
+    delay = server_delay(response)
+    cooldown = (urlsplit(response.url).hostname, delay) if delay is not None else None
+    response.dispose()
+    return event, cooldown

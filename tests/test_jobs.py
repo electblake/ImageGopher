@@ -99,6 +99,26 @@ class JobTests(unittest.TestCase):
         self.assertEqual(w.grid.count(), 1)
         self.assertTrue(w.jobs.isHidden())
 
+    def test_broken_response_leaves_later_image_downloadable_in_same_worker(self):
+        w = self.window
+        base, requests, release = self.server(interrupt=True)
+        release.set()
+        w.save_web_site("127.0.0.1", base + "/")
+        w.db.execute("INSERT INTO searches(id,provider,query,site) VALUES(1,'Web page','local','127.0.0.1')")
+        for key, path in enumerate(("/first.gif", "/second.gif"), 1):
+            w.db.execute("INSERT INTO images(id,search_id,url,source) VALUES(?,1,?,?)",
+                         (key, base + path, base))
+        w.db.commit()
+        w.start(action="download", search=1, ids=[1, 2], folder=str(w.root), folder_format="{site}",
+                state={"cookies": [], "origins": []})
+        self.wait_until(lambda: not w.busy)
+        self.assertEqual(requests, ["/first.gif", "/second.gif"])
+        self.assertEqual(w.transfer.exit_code, 1)
+        self.assertIn("1 saved - 1 failed - 0 skipped - 0 pending", w.status.text())
+        self.assertIn("[download] 127.0.0.1 - 1 saved - 0 skipped - 1 failed", w.output.toPlainText())
+        self.assertIsNone(w.db.execute("SELECT saved FROM images WHERE id=1").fetchone()[0])
+        self.assertTrue(w.db.execute("SELECT saved FROM images WHERE id=2").fetchone()[0])
+
     def test_stop_interrupts_gallery_and_never_dispatches_second_link(self):
         w = self.window
         base, requests, release = self.server(interrupt=True)

@@ -1,4 +1,6 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, call, patch
 
 from gallery_dl import extractor
@@ -9,6 +11,37 @@ from imagegopher.backend.gallery_dl import (
 
 
 class GalleryDLTests(unittest.TestCase):
+    def test_imagetwist_ignores_script_images_and_advertising(self):
+        html = """</header><script>let ad = '<img src="https://ads.test/'
+            + encodeURIComponent(cbLiveRoom) + '.jpg">';</script>
+            <img src="/ad.jpg"><img alt="mountain &amp; sky.jpg" class="pic img-responsive"
+            src="https://cdn.example/photo.jpg">"""
+        for host in ("imagetwist.com", "phun.imagetwist.com"):
+            download = ConcurrentDownloadJob(f"https://{host}/123456abcdef/example.jpg")
+            download.out = GalleryProgress(Mock())
+            source = download.extractor
+            with patch("gallery_dl.job.DownloadJob.run", return_value=0):
+                download.run()
+            self.assertEqual(source.get_info(html), ("https://cdn.example/photo.jpg", "mountain & sky.jpg"))
+
+    def test_nested_and_direct_image_hosts_use_shared_request_locks(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        parent = ConcurrentDownloadJob("https://imgbox.com/ABCD1234")
+        parent.lock_dir = root
+        parent.names = Mock()
+        parent.out = GalleryProgress(Mock())
+        child = ConcurrentDownloadJob("https://www.imagebam.com/view/M123456", parent)
+        for download in (parent, child):
+            source = download.extractor
+            source.sleep = delay = Mock()
+            source.request = request = Mock(side_effect=lambda url: self.assertTrue(
+                (root / f"{source.category}.lock").exists()))
+            with patch("gallery_dl.job.DownloadJob.run", return_value=0):
+                download.run()
+            source.request(source.root)
+            request.assert_called_once_with(source.root)
+            delay.assert_called_once_with(1, "interval")
+
     def test_deviantart_api_cooldown_and_activity(self):
         download = ConcurrentDownloadJob("https://www.deviantart.com/example/gallery")
         source = download.extractor

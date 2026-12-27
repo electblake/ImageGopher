@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added download summaries to **Activity** showing saved, skipped and failed images by search provider and completed and failed links by input domain.
+
+### Changed
+
+- Spaced ImageBam and ImgBox page requests across workers, including requests from nested galleries.
+
+### Fixed
+
+- Corrected ImageTwist photo selection so advertising scripts no longer supply download URLs.
+- Isolated forum searches by provider. A failed provider no longer prevents the remaining searches from running, and results share one history entry.
+- Kept independent image downloads running when a request failed. The failed image and original error remain visible in **Activity**.
+
 ## [0.16.0] - 2026-12-22
 
 ### Added

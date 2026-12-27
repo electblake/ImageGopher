@@ -1851,6 +1851,10 @@ class Job:
         if self.action == "search_forums":
             self.forum_sites = job.pop("sites")
             self.query = job.pop("history_query")
+            self.forum_urls = set()
+            self.forum_failures = []
+            self.forum_jobs = [dict(job, providers={name: settings})
+                               for name, settings in job["providers"].items()]
             self.entries = []
             with QSignalBlocker(self.window.forums.query):
                 self.window.forums.query.setText(self.query)
@@ -1871,6 +1875,7 @@ class Job:
             self.pending = set(job["ids"])
             self.total = len(self.pending)
             self.skipped = 0
+            self.failed_images = 0
         if "links" in job:
             self.total = len(job["links"])
         label = {"visit": "Searching", "search_forums": "Searching forums", "browser": "Chrome",
@@ -1888,6 +1893,8 @@ class Job:
             hosts = link_directories(links, job.pop("folder"), job.pop("folder_format"),
                                      job.pop("query"), NameOptions(**job["names"]))
             job["directories"] = {host: str(path) for host, path in hosts.items()}
+            self.link_totals = Counter()
+            self.link_errors = Counter()
             self.link_failures = 0
             self.link_count = 0
             self.files_saved = self.files_skipped = 0
@@ -1909,8 +1916,17 @@ class Job:
             activity.setFixedHeight(activity.sizeHintForRow(0) * min(self.remaining, 3) + 2 * activity.frameWidth())
             self.refresh_link_progress()
             self.window.link_timer.start()
+        elif self.action == "search_forums":
+            self.start_forum()
         else:
             self.start_worker(self.process, job)
+
+    def start_forum(self):
+        # Each provider owns its worker. Chrome profiles are exclusive.
+        job = self.forum_jobs.pop(0)
+        self.forum_name, = job["providers"]
+        self.session = None
+        self.start_worker(self.process, job)
 
     def assign_link(self, process):
         process.sleep_until = 0
@@ -2083,8 +2099,10 @@ class Job:
             elif kind in ("verified", "google_verified", "yandex_verified", "forum_submitted", "scrolller_verified"):
                 self.window.verification.close()
             elif kind == "forums":
-                self.entries.extend(data[0])
-                self.window.forums.append_results(data[0])
+                batch = [entry for entry in data[0] if entry[0] not in self.forum_urls]
+                self.forum_urls.update(entry[0] for entry in batch)
+                self.entries.extend(batch)
+                self.window.forums.append_results(batch)
                 self.done = self.window.forums.summary.text()
                 count = len(self.entries)
                 self.progress.report(count, f"{count:,} results")
@@ -2119,6 +2137,9 @@ class Job:
                                   f"skipped={process.skipped} warnings={process.warnings} "
                                   f"errors={process.errors} exit={status} - {url}")
                 logger.log(logging.ERROR if status else logging.INFO, "%s %s", process.log_context, process.detail)
+                domain = image_domain(urlsplit(url).hostname)
+                self.link_totals[domain] += 1
+                self.link_errors[domain] += bool(status)
                 self.link_count += 1
                 self.link_queue.complete(url)
                 if not self.stopping:
@@ -2183,7 +2204,7 @@ class Job:
                     self.window.grid.clear()
                     self.window.update_actions()
                 self.done = f"Indexed {data[0]} images"
-            elif kind in ("saved", "skipped"):
+            elif kind in ("saved", "skipped", "image_failed"):
                 self.pending.remove(data[0])
                 if kind == "saved":
                     if self.window.search == self.search_id:
@@ -2193,11 +2214,17 @@ class Job:
                                 self.window.mark_saved(item, data[1])
                                 break
                     logger.info(f"Saved {data[1]}")
+                elif kind == "image_failed":
+                    self.failed_images += 1
+                    logger.error(f"Image {data[0]} failed - {data[1]} - {data[2]}")
                 else:
                     self.skipped += 1
                     logger.info(f"Skipped ({data[1]}) - {data[2]}")
                 self.window.update_actions()
-                self.progress.report(self.total - len(self.pending), f"{self.skipped} skipped")
+                detail = f"{self.skipped} skipped"
+                if self.failed_images:
+                    detail += f"   {self.failed_images} failed"
+                self.progress.report(self.total - len(self.pending), detail)
             elif kind == "downloaded":
                 self.done = f"Saved {self.total - len(self.pending) - self.skipped} to {data[0]}"
                 if self.skipped:
@@ -2222,6 +2249,13 @@ class Job:
 
     def worker_finished(self, code):
         self.exit_code |= code
+        if self.action == "search_forums" and not self.stopping:
+            if code:
+                self.forum_failures.append(self.forum_name)
+                logger.error(f"[search_forums] {self.forum_name} exited with code {code}")
+            if self.forum_jobs and not self.flags[CLEARED]:
+                self.start_forum()
+                return
         self.remaining -= 1
         if self.remaining:
             return
@@ -2246,6 +2280,9 @@ class Job:
                 self.window.populate_history()
         if self.action == "download_links":
             self.window.link_timer.stop()
+            for domain, total in self.link_totals.most_common():
+                failed = self.link_errors[domain]
+                logger.info(f"[download_links] {domain} - {total - failed} completed - {failed} failed - {total} links")
             del self.link_queue
             self.window.link_activity.hide()
         logger.info(self.progress.text())
@@ -2261,6 +2298,9 @@ class Job:
             self.window.status.setText(f"{reason} - {len(self.scanned)} supported links retained")
         elif self.stopping:
             self.window.status.setText("Stopped")
+        elif self.action == "search_forums" and code:
+            self.window.status.setText(f"{len(self.entries)} results - Failed: {', '.join(self.forum_failures)}"
+                                       f" - Worker exit code {code}")
         elif self.action == "visit" and code:
             # Playwright preview requests bypass the page's document response events.
             http_error = re.search(r"APIRequestContext\.get: (401|404)\b", self.visit_stderr)
@@ -2271,8 +2311,8 @@ class Job:
             if self.unvisited:
                 logger.info("Not searched: " + ", ".join(self.unvisited))
         elif self.action == "download" and code:
-            saved = self.total - len(self.pending) - self.skipped
-            self.window.status.setText(f"Download stopped - {saved} saved - {self.skipped} skipped - "
+            saved = self.total - len(self.pending) - self.skipped - self.failed_images
+            self.window.status.setText(f"{saved} saved - {self.failed_images} failed - {self.skipped} skipped - "
                                 f"{len(self.pending)} pending - Worker exit code {code}")
         elif self.action == "download_links" and code:
             self.window.status.setText(f"{self.done} - Worker exit code {code}")

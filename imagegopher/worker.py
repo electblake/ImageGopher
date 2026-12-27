@@ -4,13 +4,12 @@ import logging
 import os
 import sys
 from collections import Counter, defaultdict, deque
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import date
 from importlib.metadata import version
 from pathlib import Path
-from queue import SimpleQueue
 from time import monotonic, sleep
 from urllib.parse import urlsplit
 
@@ -134,6 +133,7 @@ class Download:
     headers: dict
     timeout: int
     host: str
+    site: str
     intervals: dict
     resolve_conflicts: bool
     names: NameOptions = NameOptions()
@@ -158,6 +158,20 @@ def next_download(pending, hosts, threads_per_host, busy, deadlines):
     return None, wake
 
 
+class ImageWorker:
+    def __init__(self, state, shutdown):
+        self.thread = shutdown.enter_context(ThreadPoolExecutor(max_workers=1))
+        self.resources = ExitStack()
+        shutdown.callback(self.close)
+        self.client = self.thread.submit(self.resources.enter_context, browser.download_client(state))
+
+    def download(self, job):
+        return browser.download_image(*self.client.result(), job)
+
+    def close(self):
+        self.thread.submit(self.resources.close).result()
+
+
 def run_downloads(db, jobs, state, threads, threads_per_host):
     # Only the coordinator owns scheduling, SQLite and the stdout event stream.
     pending = defaultdict(deque)
@@ -168,9 +182,9 @@ def run_downloads(db, jobs, state, threads, threads_per_host):
     busy = set()
     deadlines = {}
     idle = []
-    workers = set()
+    outcomes = defaultdict(Counter)
     started = 0
-    with ThreadPoolExecutor(max_workers=threads) as pool, ExitStack() as shutdown:
+    with ExitStack() as shutdown:
         while pending or active:
             if pending and not tasks.take():
                 pending.clear()
@@ -181,19 +195,13 @@ def run_downloads(db, jobs, state, threads, threads_per_host):
             if len(active) < threads:
                 job, wake = next_download(pending, hosts, threads_per_host, busy, deadlines)
                 if job is not None:
-                    if idle:
-                        inbox = idle.pop()
-                    else:
-                        inbox = SimpleQueue()
-                        shutdown.callback(inbox.put, None)
-                        workers.add(pool.submit(browser.download_thread, inbox, state))
-                    result = Future()
-                    active[result] = (job, inbox)
+                    worker = idle.pop() if idle else ImageWorker(state, shutdown)
+                    result = worker.thread.submit(worker.download, job)
+                    active[result] = (job, worker)
                     hosts[job.host] += 1
                     busy.update(job.intervals)
                     started += 1
                     emit("log", f"Downloading {started}/{len(jobs)}  {job.url}")
-                    inbox.put((job, result))
                     continue
             timeout = None if wake is None else max(0, wake - monotonic())
             if not active:
@@ -202,29 +210,36 @@ def run_downloads(db, jobs, state, threads, threads_per_host):
                     sleep(min(timeout, 0.1))
                     timeout = wake - monotonic()
                 continue
-            # Wait on the thread lifetimes too, so a failed request surfaces immediately.
             if pending and (timeout is None or timeout > 0.2):
                 timeout = 0.2
-            done, _ = wait(workers.union(active), timeout=timeout, return_when=FIRST_COMPLETED)
+            done, _ = wait(active, timeout=timeout, return_when=FIRST_COMPLETED)
             for future in done:
-                event, cooldown = future.result()
-                job, inbox = active.pop(future)
-                idle.append(inbox)
+                job, worker = active.pop(future)
+                idle.append(worker)
                 hosts[job.host] -= 1
                 busy.difference_update(job.intervals)
                 for key, interval in job.intervals.items():
                     deadlines[key] = monotonic() + interval
+                if future.exception() is not None:
+                    emit("image_failed", job.key, job.url, str(future.exception()))
+                    outcomes[job.site]["failed"] += 1
+                    # Surface each original exception at batch exit without cancelling sibling jobs.
+                    shutdown.callback(future.result)
+                    continue
+                event, cooldown = future.result()
                 if cooldown is not None:
                     host, delay = cooldown
                     key = ("host", host)
                     deadlines[key] = max(deadlines.get(key, 0), monotonic() + delay)
                     emit("log", f"{host} requested a {delay} second pause before further downloads.")
+                outcomes[job.site][event[0]] += 1
                 if event[0] == "saved":
                     db.execute("UPDATE images SET saved=? WHERE id=?", (event[2], job.key))
                     db.commit()
                 emit(*event)
-    for worker in workers:
-        worker.result()
+        for site, counts in outcomes.items():
+            emit("log", f"[download] {site} - {counts['saved']} saved - {counts['skipped']} skipped"
+                        f" - {counts['failed']} failed")
 
 
 def download(profile, db, search, ids, folder, folder_format, providers, threads, threads_per_host,
@@ -262,7 +277,7 @@ def download(profile, db, search, ids, folder, folder_format, providers, threads
             intervals[site] = settings["download_interval"] / 1000
         if wikimedia:
             intervals["Wikimedia"] = 10
-        jobs.append(Download(key, image["url"], directory, headers, settings["timeout"], host, intervals,
+        jobs.append(Download(key, image["url"], directory, headers, settings["timeout"], host, site, intervals,
                              resolve_conflicts, names, image["provider"] in DIRECT_MP4 and settings["videos"]))
     run_downloads(db, jobs, state, threads, threads_per_host)
     emit("downloaded", os.path.commonpath(directories))

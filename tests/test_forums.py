@@ -126,28 +126,27 @@ class ForumTests(unittest.TestCase):
             window.added_sites[host].jobs["Forums"].setCheckState(Qt.Checked)
         window.settings.setValue("providers/viper.to/timeout", 30000)
         window.settings.setValue("providers/www.famousboard.com/timeout", 45000)
-        with patch.object(window.discovery, "start_worker") as start:
-            tab.search.click()
-        job = start.call_args.args[1]
-        self.assertEqual(job.pop("action"), "search_forums")
-        self.assertEqual({k: v["timeout"] for k, v in job["providers"].items()}, {VIPER: 30000, FAMOUSBOARD: 45000})
         first = ("https://viper.to/threads/1", "Keira Knightley")
         second = ("https://www.famousboard.com/threads/2", "Keira Knightley")
-        with (patch.object(browser, "search_page") as session,
-              patch.object(PROVIDERS[VIPER], "forum_pages", return_value=[[first]]) as viper,
-              patch.object(PROVIDERS[FAMOUSBOARD], "forum_pages", return_value=[[second]]) as famous,
-              patch("imagegopher.worker.emit") as emit):
-            search_forums(**job)
-            session.assert_called_once_with(str(window.profiles.profile), automatic=True, needs_window=True)
-            page = session.return_value.__enter__.return_value
-            self.assertEqual(page.set_default_timeout.call_args_list, [call(30000), call(45000)])
-            for name, search in ((VIPER, viper), (FAMOUSBOARD, famous)):
-                search.assert_called_once_with(page, "Keira Knightley", job["providers"][name], emit)
-        process = Mock()
-        process.canReadLine.side_effect = [True] * emit.call_count + [False]
-        process.readLine.side_effect = [json.dumps(event.args).encode() for event in emit.call_args_list]
-        window.discovery.events(process)
-        window.discovery.worker_finished(0)
+        with patch.object(window.discovery, "start_worker") as start:
+            tab.search.click()
+            for name, timeout, results in [(VIPER, 30000, [first]), (FAMOUSBOARD, 45000, [first, second])]:
+                job = start.call_args.args[1].copy()
+                self.assertEqual(job.pop("action"), "search_forums")
+                self.assertEqual(list(job["providers"]), [name])
+                with (patch.object(browser, "search_page") as session,
+                      patch.object(PROVIDERS[name], "forum_pages", return_value=[results]) as search,
+                      patch("imagegopher.worker.emit") as emit):
+                    search_forums(**job)
+                    page = session.return_value.__enter__.return_value
+                    page.set_default_timeout.assert_called_once_with(timeout)
+                    search.assert_called_once_with(page, "Keira Knightley", job["providers"][name], emit)
+                process = Mock()
+                process.canReadLine.side_effect = [True] * emit.call_count + [False]
+                process.readLine.side_effect = [json.dumps(event.args).encode() for event in emit.call_args_list]
+                window.discovery.events(process)
+                window.discovery.worker_finished(0)
+            self.assertEqual(start.call_count, 2)
         self.assertEqual(tab.selected(), [first[0], second[0]])
         scan, = window.db.execute("SELECT * FROM scans").fetchall()
         self.assertEqual(json.loads(scan["inputs"]), ["viper.to", "www.famousboard.com"])

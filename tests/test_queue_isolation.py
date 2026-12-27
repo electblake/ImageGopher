@@ -113,6 +113,25 @@ class QueueIsolationTests(unittest.TestCase):
         self.assertIsNone(w.search)
         self.assertEqual(w.grid.count(), 0)
 
+    def test_forum_failure_keeps_results_and_runs_next_provider_once(self):
+        w = self.window
+        for site in ("www.reddit.com", "viper.to"):
+            w.add_site(site)
+            w.added_sites[site].jobs["Forums"].setCheckState(Qt.Checked)
+        w.forums.search.click()
+        rows = [["https://reddit.com/a", "spring"], ["https://viper.to/b", "spring"]]
+        deliver(w.discovery, "forums", rows[:1])
+        w.discovery.worker_finished(1)
+        self.assertTrue(w.discovery.active)
+        self.assertEqual(w.discovery.forum_name, "Viper")
+        deliver(w.discovery, "forums", rows)
+        w.discovery.worker_finished(0)
+        self.assertEqual(self.discovery.call_count, 2)
+        self.assertIn("Reddit", w.status.text())
+        self.assertEqual(w.discovery.exit_code, 1)
+        scan, = w.db.execute("SELECT urls FROM scans")
+        self.assertEqual(json.loads(scan[0]), rows)
+
     def test_active_forum_query_survives_edits_in_both_other_tabs(self):
         w = self.window
         w.add_site("viper.to")

@@ -11,11 +11,32 @@ from imagegopher.worker import Download, run_downloads
 
 
 class DownloadTests(unittest.TestCase):
+    def test_certificate_failure_does_not_cancel_independent_requests(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        db = library(root)
+        self.addCleanup(db.close)
+        jobs = [Download(i, f"https://{host}/{i}", root, {}, 5000, host, "provider.test", {}, False)
+                for i, host in enumerate(("bad.test", "good.test"), 1)]
+        error = ConnectionError("certificate hostname mismatch")
+        response = Mock(ok=True, headers={})
+        response.body.return_value = b"GIF89a" + bytes(100)
+        with (patch("imagegopher.backend.browser.sync_playwright") as playwright,
+              patch("imagegopher.worker.emit") as emit):
+            get = playwright.return_value.__enter__.return_value.request.new_context.return_value.get
+            get.side_effect = [error, response]
+            with self.assertRaises(ConnectionError) as raised:
+                run_downloads(db, jobs, {}, 1, 1)
+        self.assertIs(raised.exception, error)
+        emit.assert_any_call("log", "[download] provider.test - 1 saved - 0 skipped - 1 failed")
+        self.assertEqual(get.call_count, 2)
+        emit.assert_any_call("image_failed", 1, jobs[0].url, str(error))
+        emit.assert_any_call("saved", 2, str(root / "image-000002.gif"))
+
     def test_retry_after_spaces_later_downloads_without_replaying_the_blocked_file(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         db = library(root)
         self.addCleanup(db.close)
-        jobs = [Download(key, f"https://{host}/{key}", root, {}, 5000, host, {"site": 2}, False)
+        jobs = [Download(key, f"https://{host}/{key}", root, {}, 5000, host, "provider.test", {"site": 2}, False)
                 for key, host in enumerate(["a.test", "a.test", "b.test"], 1)]
         now = 0
         requests = []
@@ -43,7 +64,7 @@ class DownloadTests(unittest.TestCase):
         root = Path(self.enterContext(TemporaryDirectory()))
         db = library(root)
         self.addCleanup(db.close)
-        jobs = [Download(key, f"https://{host}/{key}", root, {}, 5000, host, {}, False)
+        jobs = [Download(key, f"https://{host}/{key}", root, {}, 5000, host, "provider.test", {}, False)
                 for key, host in enumerate(["origin.test", "origin.test", "cdn.test"], 1)]
         now = 0
         requests = []
@@ -84,7 +105,7 @@ class DownloadTests(unittest.TestCase):
         self.addCleanup(thread.join)
         self.addCleanup(server.shutdown)
         url = f"http://127.0.0.1:{server.server_port}/clip.mp4"
-        jobs = [Download(key, url, root, {}, 5000, "127.0.0.1", {}, False, allow_mp4=allowed)
+        jobs = [Download(key, url, root, {}, 5000, "127.0.0.1", "provider.test", {}, False, allow_mp4=allowed)
                 for key, allowed in [(1, True), (2, False)]]
         with patch("imagegopher.worker.emit") as emit:
             run_downloads(db, jobs, {"cookies": [], "origins": []}, 1, 1)
@@ -127,7 +148,7 @@ class DownloadTests(unittest.TestCase):
             url = f"http://{host}:{server.server_port}/{key}"
             db.execute("INSERT INTO images(id, url) VALUES(?, ?)", (key, url))
             names = NameOptions(remove_non_alphanumeric=key == 3)
-            jobs.append(Download(key, url, root, {}, 15000, host, {}, True, names))
+            jobs.append(Download(key, url, root, {}, 15000, host, "provider.test", {}, True, names))
         original = root / "image-000002.gif"
         original.write_bytes(b"original")
         (root / "image-000002.1.gif").write_bytes(b"first copy")

@@ -289,6 +289,7 @@ class ActivityTests(unittest.TestCase):
         self.assertIn(f"[ERROR] [worker=1 item=1] Failed - elapsed=1.250s saved=2 skipped=0 warnings=1 errors=1 exit=4 - {links[0]}", output)
         self.assertIn(f"[INFO] [worker=1 item=2] Completed - elapsed=1.250s saved=1 skipped=0 warnings=0 errors=0 exit=0 - {links[1]}", output)
         self.assertEqual((w.transfer.files_saved, w.transfer.link_failures), (3, 1))
+        self.assertIn("[download_links] imagefap.com - 1 completed - 1 failed - 2 links", output)
 
     def test_worker_stderr_preserves_split_lines_and_unterminated_tail(self):
         w = self.window

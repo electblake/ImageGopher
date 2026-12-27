@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from functools import cache
 from hashlib import sha256
+from html.parser import HTMLParser
 from math import ceil
 from pathlib import Path
 from re import Pattern
@@ -14,6 +15,7 @@ from filelock import FileLock
 from gallery_dl import config, extractor, job
 from gallery_dl.extractor.common import BaseExtractor
 from gallery_dl.extractor.message import Message
+from gallery_dl.extractor.imagehosts import ImagetwistImageExtractor
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,6 +184,28 @@ class DeviantartCooldown:
             api.delay = max(self.pacing, api.delay_min)
 
 
+class ImageTwistPage(HTMLParser):
+    """Read the photo element, ignoring markup embedded in scripts."""
+
+    def __init__(self):
+        super().__init__()
+        self.photos = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "img":
+            image = dict(attrs)
+            if "class" in image and "pic" in image["class"].split():
+                self.photos.append((image["src"], image["alt"]))
+
+
+def imagetwist_photo(page):
+    parser = ImageTwistPage()
+    parser.feed(page)
+    parser.close()
+    photo, = parser.photos
+    return photo
+
+
 class ConcurrentDownloadJob(job.DownloadJob):
     """Serialize gallery-dl's existence check, .part write and rename for matching filenames."""
 
@@ -195,6 +219,8 @@ class ConcurrentDownloadJob(job.DownloadJob):
     def run(self):
         # Extraction can make many API calls before the first file callback.
         source = self.extractor
+        if isinstance(source, ImagetwistImageExtractor):
+            source.get_info = imagetwist_photo
         if source.category == "deviantart":
             DeviantartCooldown().attach(source)
         request = source.request
@@ -203,7 +229,13 @@ class ConcurrentDownloadJob(job.DownloadJob):
 
         def report_request(url, *args, **kwargs):
             emit("extract_request", urlsplit(url).hostname)
-            response = request(url, *args, **kwargs)
+            # Child extractors can reach the same service from different input hosts.
+            if source.category in ("imagebam", "imgbox"):
+                with FileLock(self.lock_dir / f"{source.category}.lock", fallback_to_soft=False):
+                    report_sleep(1, "interval")
+                    response = request(url, *args, **kwargs)
+            else:
+                response = request(url, *args, **kwargs)
             emit("extract_response")
             return response
 
