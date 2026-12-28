@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.3] - 2026-12-28
+
 ### Fixed
 
 - Removed links from the input list and results as soon as they entered **Downloads**, preventing repeat downloads on the next scan. Links that were not queued remain available.
