@@ -145,5 +145,6 @@ class PartialScanTests(unittest.TestCase):
         with patch.object(self.window, "start") as start:
             self.window.discovery.worker_finished(0)
             self.assertEqual(start.call_args.kwargs["links"], urls)
-        self.assertEqual(self.tab.results.rowCount(), 2493)
+        self.assertEqual(self.tab.results.rowCount(), 1)
+        self.assertEqual(self.tab.inputs, ["https://www.flickr.com/photos/example/12345/"])
         self.assertLess(len(self.window.status.text()), 100)

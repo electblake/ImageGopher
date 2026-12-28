@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Removed links from the input list and results as soon as they entered **Downloads**, preventing repeat downloads on the next scan. Links that were not queued remain available.
+- Kept new **Forums** batches separate when the query changed or a scan was running, so older results could not reappear under the wrong folder.
+
 ## [0.17.2] - 2026-12-28
 
 ### Fixed

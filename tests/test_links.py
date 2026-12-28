@@ -97,9 +97,9 @@ class LinksTests(unittest.TestCase):
             self.assertTrue(window.discovery.process.waitForFinished(15000))
             self.assertEqual(start.call_args.kwargs["action"], "download_links")
             self.assertEqual(start.call_args.kwargs["links"], [url])
-        self.assertEqual(tab.selected(), [url])
+        self.assertEqual(tab.inputs, [])
         self.assertNotIn("imx.to", window.output.toPlainText())
-        self.assertTrue(tab.download.isEnabled())
+        self.assertFalse(tab.download.isEnabled())
 
     def test_empty_listing_has_no_downloadable_rows(self):
         with (patch("gallery_dl.extractor.pinterest.PinterestAPI.boards", return_value=[]),
@@ -534,13 +534,38 @@ class LinksTests(unittest.TestCase):
         window.query.setText("Another query")
         tab.auto_download.click()
         self.assertTrue(window.discovery.process.waitForFinished(15000))
-        self.assertEqual(tab.selected(), urls)
+        self.assertEqual(tab.selected(), [])
+        self.assertEqual(tab.inputs, [])
+        self.assertFalse(tab.scan.isEnabled())
         self.assertEqual(window.transfer.action, "download_links", window.output.toPlainText())
         self.assertTrue(window.transfer.process.waitForFinished(15000))
         self.assertEqual(window.transfer.process.exitCode(), 0, window.output.toPlainText())
         self.assertCountEqual(requests, ["/images/first.gif", "/images/second.gif"])
         for name in ("first.gif", "second.gif"):
             self.assertEqual((self.root / "127.0.0.1/Scanned" / name).read_bytes(), body)
+
+    def test_consecutive_forum_sends_download_only_the_new_batch_to_its_folder(self):
+        base, requests, body = self.image_server()
+        w = Window(no_profile=True)
+        self.addCleanup(w.close)
+        w.path.setText(str(self.root))
+        w.folder_format.setText("{query}")
+        w.links.auto_download.setChecked(True)
+        for query in ("Spring", "Summer"):
+            url = f"{base}/{query}.gif"
+            w.tabs.setCurrentWidget(w.forums)
+            w.forums.query.setText(query)
+            w.forums.show_results([(url, query)])
+            w.forums.send.click()
+            self.assertEqual(w.links.selected(), [])
+            self.assertFalse(w.links.download.isEnabled())
+            w.links.scan.click()
+            self.assertTrue(w.discovery.process.waitForFinished(15000))
+            self.assertTrue(w.transfer.process.waitForFinished(15000))
+            self.assertEqual(w.transfer.process.exitCode(), 0, w.output.toPlainText())
+            self.assertEqual((self.root / query / f"{query}.gif").read_bytes(), body)
+        self.assertEqual(requests, ["/images/Spring.gif", "/images/Summer.gif"])
+        self.assertFalse((self.root / "Spring/Summer.gif").exists())
 
     def test_forum_query_cannot_redirect_existing_links_download(self):
         base, requests, body = self.image_server()
@@ -572,6 +597,8 @@ class LinksTests(unittest.TestCase):
         tab = window.links
         tab.show_scanned(["https://www.flickr.com/photos/example/12345/", base + "/local.gif"])
         tab.download.click()
+        self.assertEqual(tab.inputs, ["https://www.flickr.com/photos/example/12345/"])
+        self.assertEqual(tab.selected(), tab.inputs)
         self.assertEqual(window.transfer.total, 1)
         self.assertTrue(window.transfer.process.waitForFinished(15000))
         self.assertEqual(requests, ["/images/local.gif"])
@@ -624,7 +651,13 @@ class LinksTests(unittest.TestCase):
         self.assertEqual(window.transfer.process.exitCode(), 0, window.output.toPlainText())
         self.assertEqual(requests, ["/images/photo.gif"])
         self.assertEqual((self.root / "127.0.0.1/Summer photos/photo.gif").read_bytes(), body)
+        self.assertEqual(tab.inputs, ["https://example.invalid/page", "https://imx.to/i/abc123"])
+        self.assertEqual(tab.results.rowCount(), 1)
+        self.assertTrue(tab.results.isRowHidden(0))
+        self.assertFalse(tab.download.isEnabled())
         tab.query.setText("   ")
+        tab.input.setPlainText(url)
+        tab.show_scanned([url])
         tab.download.click()
         self.assertTrue(window.transfer.process.waitForFinished(15000))
         self.assertEqual(window.transfer.process.exitCode(), 0, window.output.toPlainText())

@@ -350,7 +350,7 @@ class ForumTests(unittest.TestCase):
         cleared = ForumsTab(QSettings(path, QSettings.IniFormat))
         self.assertEqual(cleared.excluded_words.text(), "")
 
-    def test_send_sets_query_only_for_a_new_links_collection(self):
+    def test_send_starts_a_new_links_collection_for_a_different_query(self):
         window = Window(no_profile=True)
         self.addCleanup(window.close)
         tab = window.forums
@@ -362,8 +362,8 @@ class ForumTests(unittest.TestCase):
         tab.query.setText("Summer")
         tab.show_results([("https://example.org/second", "Summer")])
         tab.send.click()
-        self.assertEqual(window.links.inputs, ["https://example.org/first", "https://example.org/second"])
-        self.assertEqual(window.links.query.text(), "Spring")
+        self.assertEqual(window.links.inputs, ["https://example.org/second"])
+        self.assertEqual(window.links.query.text(), "Summer")
         self.assertEqual(tab.query.text(), "Summer")
 
     def test_forum_filter_selection_history_and_shared_query(self):

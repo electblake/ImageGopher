@@ -1623,7 +1623,8 @@ class Window(QMainWindow):
             job.update(hosts=self.selected_hosts(), web=self.web_mode)
         if action in ("scan_links", "check_links"):
             job["links"] = list(job["links"])
-            job.update(inputs=list(self.links.inputs), history_query=self.links.query.text().strip())
+            job.update(inputs=list(self.links.inputs), revision=self.links.revision,
+                       history_query=self.links.query.text().strip())
         if action == "scan_links":
             job["automatic"] = (self.link_download_options(self.auto_enable.isChecked())
                                 if self.links.auto_download.isChecked() else None)
@@ -1724,15 +1725,16 @@ class Window(QMainWindow):
                    profile=str(self.profiles.profile))
 
     def send_to_links(self, urls):
-        existing = set(self.links.inputs)
-        additions = [url for url in urls if url not in existing]
-        if additions:
-            # Only a new collection takes its folder name from Forums.
-            if not existing and not self.links.results.rowCount() and not self.links.busy:
-                self.links.query.setText(self.forums.query.text())
-            self.links.append_inputs(additions)
-            if self.links.busy and self.auto_enable.isChecked():
-                self.enable_link_sites(self.disabled_link_sites(additions))
+        query = self.forums.query.text()
+        if self.links.busy or self.links.query.text() != query:
+            with QSignalBlocker(self.links.query):
+                self.links.query.setText(query)
+            self.links.input.setPlainText("\n".join(dict.fromkeys(urls)))
+        else:
+            existing = set(self.links.inputs)
+            additions = [url for url in dict.fromkeys(urls) if url not in existing]
+            if additions:
+                self.links.input.appendPlainText("\n".join(additions))
         self.tabs.setCurrentWidget(self.links)
 
     def start_scan_links(self, links):
@@ -1750,9 +1752,9 @@ class Window(QMainWindow):
                     folder_format=self.folder_format.text(), sites=sites, **self.download_options())
 
     def start_download_links(self, links):
-        self.queue_link_download(links, **self.link_download_options(detect=False))
+        self.queue_link_download(links, self.links.revision, **self.link_download_options(detect=False))
 
-    def queue_link_download(self, links, *, sites, **options):
+    def queue_link_download(self, links, revision, *, sites, **options):
         providers = {}
         accepted = []
         for url in links:
@@ -1766,6 +1768,8 @@ class Window(QMainWindow):
         if accepted:
             self.remember_query(options["query"])
             self.start(action="download_links", links=accepted, providers=providers, **options)
+            if revision == self.links.revision:
+                self.links.remove_queued(set(accepted))
 
     def start_visit(self):
         query = self.query.text().strip()
@@ -1863,15 +1867,18 @@ class Job:
             self.window.forums.reset()
         if self.action in ("scan_links", "check_links"):
             self.inputs = job.pop("inputs")
+            self.revision = job.pop("revision")
             self.query = job.pop("history_query")
             if self.action == "check_links":
                 self.checked_urls = job["links"]
-                self.window.links.urls = self.checked_urls.copy()
+                if self.revision == self.window.links.revision:
+                    self.window.links.urls = self.checked_urls.copy()
             if self.action == "scan_links":
                 self.scan_id = None
                 self.scanned = []
                 self.automatic = job.pop("automatic")
-                self.window.links.show_scanned([])
+                if self.revision == self.window.links.revision:
+                    self.window.links.show_scanned([])
         if self.action == "download":
             self.search_id = job["search"]
             self.pending = set(job["ids"])
@@ -2118,16 +2125,18 @@ class Job:
                 self.progress.report(completed, f"{detail}{checked:,} checked   {supported:,} supported", total)
             elif kind == "scan_links_batch":
                 self.scanned.extend(data[0])
-                self.window.links.append_scanned(data[0])
+                if self.revision == self.window.links.revision:
+                    self.window.links.append_scanned(data[0])
                 self.record_scan_progress(kind)
             elif kind == "scanned":
                 self.progress.report(self.progress.maximum(), self.progress.detail)
                 if not self.flags[CLEARED]:
                     self.record_scan_progress(kind)
             elif kind == "checked":
-                self.window.links.show_checked(data[0])
+                if self.revision == self.window.links.revision:
+                    self.window.links.show_checked(data[0])
                 self.window.save_scan(kind, self.checked_urls, self.query, self.inputs, data[0])
-                self.done = self.window.links.summary.text()
+                self.done = f"{len(data[0])} of {len(self.checked_urls)} supported"
             elif kind in ("link_start", "extract_request", "extract_response", "extract_sleep",
                           "extract_resume", "file_start", "file_progress", "file_saved", "file_skipped"):
                 self.link_activity_event(process, kind, data)
@@ -2277,9 +2286,10 @@ class Job:
                  json.dumps(list(self.forum_sites)), json.dumps(self.entries)))
             self.window.trim_scans("Forums", self.window.history_limit.value())
         if self.action == "scan_links":
-            self.window.links.show_scanned(self.scanned.copy())
-            self.window.detect_link_providers()
-            self.done = self.window.links.summary.text()
+            if self.revision == self.window.links.revision:
+                self.window.links.show_scanned(self.scanned.copy())
+                self.window.detect_link_providers()
+            self.done = f"Found {len(self.scanned)} supported links"
             if self.window.capability == "Links":
                 self.window.populate_history()
         if self.action == "download_links":
@@ -2328,7 +2338,7 @@ class Job:
         if (self.action == "scan_links" and not self.stopping and not self.flags[CLEARED]
                 and self.automatic is not None and self.scanned):
             if self.automatic["folder"]:
-                self.window.queue_link_download(self.scanned, **self.automatic)
+                self.window.queue_link_download(self.scanned, self.revision, **self.automatic)
             else:
                 self.window.status.setText("Choose a download folder, then click Download.")
 

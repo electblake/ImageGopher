@@ -43,29 +43,69 @@ class QueueIsolationTests(unittest.TestCase):
         page = "https://example.org/page"
         other = "https://example.org/other"
         photos = ["https://example.org/1.jpg", "https://example.org/2.jpg"]
-        w.forums.show_results([(other, "spring")])
+        w.forums.query.setText("summer")
+        w.forums.show_results([(other, "summer")])
         w.links.input.setPlainText(page)
         w.links.auto_download.setChecked(True)
         w.links.scan.click()
         deliver(w.discovery, "scan_links_batch", photos[:1])
         w.forums.send.click()
         w.forums.send.click()
-        self.assertEqual(w.links.inputs, [page, other])
-        self.assertEqual(w.links.selected(), photos[:1])
+        self.assertEqual(w.links.inputs, [other])
+        self.assertEqual(w.links.selected(), [])
         self.assertEqual(w.discovery.inputs, [page])
         deliver(w.discovery, "scan_links_batch", photos[1:])
         deliver(w.discovery, "scanned")
         with patch.object(w, "start") as start:
             w.discovery.worker_finished(0)
         self.assertEqual(start.call_args.kwargs["links"], photos)
-        self.assertEqual(w.links.selected(), photos)
+        self.assertEqual(start.call_args.kwargs["query"], "spring")
+        self.assertEqual(w.links.query.text(), "summer")
+        self.assertEqual(w.links.inputs, [other])
+        self.assertEqual(w.links.selected(), [])
         row, = w.db.execute("SELECT * FROM scans")
         self.assertEqual(json.loads(row["inputs"]), [page])
         self.assertEqual(json.loads(row["urls"]), photos)
         w.links.scan.click()
-        self.assertEqual(self.discovery.call_args.args[1]["links"], [page, other])
+        self.assertEqual(self.discovery.call_args.args[1]["links"], [other])
         w.discovery.stop()
         w.discovery.worker_finished(1)
+
+    def test_queued_download_consumes_only_selected_links_from_expanded_page(self):
+        w = self.window
+        photos = ["https://example.org/1.jpg", "https://example.org/2.jpg"]
+        w.links.input.setPlainText("https://example.org/page")
+        w.links.show_scanned(photos)
+        w.links.results.item(1, 0).setCheckState(Qt.Unchecked)
+        w.start_download_links(["https://example.org/active.jpg"])
+        w.links.download.click()
+        self.assertEqual(w.waiting[0][1]["links"], photos[:1])
+        self.assertEqual(w.links.input.toPlainText(), photos[1])
+        self.assertEqual(w.links.urls, photos[1:])
+        self.assertEqual(w.links.results.rowCount(), 1)
+        self.assertEqual(w.links.selected(), [])
+        self.assertFalse(w.links.download.isEnabled())
+        w.links.results.select_all.click()
+        self.assertEqual(w.links.selected(), photos[1:])
+        w.jobs.clear.click()
+        w.transfer.worker_finished(0)
+
+    def test_queued_check_cannot_restore_links_after_new_forum_send(self):
+        w = self.window
+        old = "https://example.org/1.jpg"
+        new = "https://example.org/2.jpg"
+        w.visit.click()
+        w.links.input.setPlainText(old)
+        w.links.check.click()
+        w.forums.query.setText("summer")
+        w.forums.show_results([(new, "summer")])
+        w.forums.send.click()
+        w.discovery.worker_finished(0)
+        deliver(w.discovery, "checked", [old])
+        w.discovery.worker_finished(0)
+        self.assertEqual(w.links.urls, [new])
+        self.assertEqual(w.links.selected(), [])
+        self.assertFalse(w.links.download.isEnabled())
 
     def test_disable_search_during_visit_hides_late_results_until_rechecked(self):
         w = self.window
@@ -237,6 +277,9 @@ class QueueIsolationTests(unittest.TestCase):
             self.assertEqual(auto["names"]["space_replacement"], "_")
             self.assertEqual(auto["threads"], 4)
             self.assertEqual(w.links.query.text(), "summer")
+            self.assertFalse(w.links.download.isEnabled())
+            w.links.input.setPlainText("https://example.org/2.jpg")
+            w.links.show_scanned(w.links.inputs)
             w.links.query.setText("winter")
             w.links.download.click()
             manual = start.call_args.kwargs

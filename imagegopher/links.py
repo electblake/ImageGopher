@@ -361,26 +361,44 @@ class LinksTab(QWidget):
         self.scan.clicked.connect(lambda: self.scan_requested.emit(self.inputs))
         self.check.clicked.connect(lambda: self.check_requested.emit(self.urls))
         self.download.clicked.connect(lambda: self.download_requested.emit(self.selected()))
+        self.revision = 0
         self.busy = self.has_folder = False
         self.reset()
 
     def reset(self):
         self.host_bar.clear()
         self.results.setRowCount(0)
+        self.revision += 1
         self.inputs = input_urls(self.input)
         self.urls = self.inputs.copy()
         count = len(self.urls)
         self.summary.setText("1 link" if count == 1 else f"{count} links" if count else "")
         self.controls(self.busy, self.has_folder)
 
-    def append_inputs(self, urls):
-        if self.busy:
-            # Keep incoming forum URLs in the editor without resetting live results.
-            with QSignalBlocker(self.input):
-                self.input.appendPlainText("\n".join(urls))
-            self.inputs = input_urls(self.input)
-        else:
-            self.input.appendPlainText("\n".join(urls))
+    def remove_queued(self, queued):
+        # A scanned page can expand to many URLs. Keep only the pending URLs
+        # as inputs so scanning again cannot expand the original page again.
+        remaining = [url for url in self.urls if url not in queued]
+        if not remaining:
+            self.input.setPlainText("")
+            return
+        hidden = {host for host, box in self.host_filters.items() if not box.isChecked()}
+        with QSignalBlocker(self.results):
+            for row in reversed(range(self.results.rowCount())):
+                if self.results.item(row, 0).data(Qt.UserRole) in queued:
+                    self.results.removeRow(row)
+        with QSignalBlocker(self.input):
+            self.input.setPlainText("\n".join(remaining))
+        self.revision += 1
+        self.inputs = remaining
+        self.urls = remaining.copy()
+        self.host_bar.clear()
+        self.host_bar.add_hosts(self.results.hosts())
+        for host in hidden.intersection(self.host_filters):
+            self.host_filters[host].setChecked(False)
+        self.filter_hosts()
+        self.summary.setText(f"{len(remaining)} remaining" if remaining else "")
+        self.controls(self.busy, self.has_folder)
 
     def controls(self, busy, has_folder):
         self.busy = busy
