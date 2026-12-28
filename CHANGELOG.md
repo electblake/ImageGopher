@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.2] - 2026-12-28
+
 ### Fixed
 
 - Prevented **Forums** searches and history loads from changing the download folder for existing **Links** results. **Send to Links** now copies the forum query only when starting a new collection.
