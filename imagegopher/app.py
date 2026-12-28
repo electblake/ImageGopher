@@ -733,7 +733,6 @@ class Window(QMainWindow):
         self.provider.currentIndexChanged.connect(self.switch)
         self.query.textChanged.connect(self.sync_query)
         self.links.query.textChanged.connect(self.sync_query)
-        self.forums.query.textChanged.connect(self.sync_query)
         self.forums.query.textChanged.connect(self.refresh_session)
         self.query.textChanged.connect(self.refresh_session)
         self.busy = False
@@ -1728,6 +1727,9 @@ class Window(QMainWindow):
         existing = set(self.links.inputs)
         additions = [url for url in urls if url not in existing]
         if additions:
+            # Only a new collection takes its folder name from Forums.
+            if not existing and not self.links.results.rowCount() and not self.links.busy:
+                self.links.query.setText(self.forums.query.text())
             self.links.append_inputs(additions)
             if self.links.busy and self.auto_enable.isChecked():
                 self.enable_link_sites(self.disabled_link_sites(additions))

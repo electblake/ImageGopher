@@ -542,6 +542,26 @@ class LinksTests(unittest.TestCase):
         for name in ("first.gif", "second.gif"):
             self.assertEqual((self.root / "127.0.0.1/Scanned" / name).read_bytes(), body)
 
+    def test_forum_query_cannot_redirect_existing_links_download(self):
+        base, requests, body = self.image_server()
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        window.path.setText(str(self.root))
+        window.folder_format.setText("{query}/{site}")
+        tab = window.links
+        tab.query.setText("Spring")
+        tab.input.setPlainText(base + "/photo.gif")
+        tab.show_scanned(tab.inputs)
+        window.tabs.setCurrentWidget(window.forums)
+        window.forums.query.setText("Summer")
+        window.tabs.setCurrentWidget(tab)
+        tab.download.click()
+        self.assertTrue(window.transfer.process.waitForFinished(15000))
+        self.assertEqual(window.transfer.process.exitCode(), 0, window.output.toPlainText())
+        self.assertEqual(requests, ["/images/photo.gif"])
+        self.assertFalse((self.root / "Summer").exists())
+        self.assertEqual((self.root / "Spring/127.0.0.1/photo.gif").read_bytes(), body)
+
     def test_manual_download_skips_disabled_provider_and_saves_other_links(self):
         base, requests, body = self.image_server()
         window = Window(no_profile=True)

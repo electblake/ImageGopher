@@ -350,6 +350,22 @@ class ForumTests(unittest.TestCase):
         cleared = ForumsTab(QSettings(path, QSettings.IniFormat))
         self.assertEqual(cleared.excluded_words.text(), "")
 
+    def test_send_sets_query_only_for_a_new_links_collection(self):
+        window = Window(no_profile=True)
+        self.addCleanup(window.close)
+        tab = window.forums
+        tab.query.setText("Spring")
+        tab.show_results([("https://example.org/first", "Spring")])
+        self.assertEqual(window.links.query.text(), "")
+        tab.send.click()
+        self.assertEqual(window.links.query.text(), "Spring")
+        tab.query.setText("Summer")
+        tab.show_results([("https://example.org/second", "Summer")])
+        tab.send.click()
+        self.assertEqual(window.links.inputs, ["https://example.org/first", "https://example.org/second"])
+        self.assertEqual(window.links.query.text(), "Spring")
+        self.assertEqual(tab.query.text(), "Summer")
+
     def test_forum_filter_selection_history_and_shared_query(self):
         window = Window(no_profile=True)
         self.addCleanup(window.close)
@@ -402,4 +418,4 @@ class ForumTests(unittest.TestCase):
         window.tabs.setCurrentWidget(tab)
         window.load_scan(window.db.execute("SELECT id FROM scans").fetchone()[0])
         self.assertEqual(tab.selected(), [urls[0], urls[2]])
-        self.assertEqual(window.links.query.text(), '"Keira Knightley"')
+        self.assertEqual(window.links.query.text(), "Another")
